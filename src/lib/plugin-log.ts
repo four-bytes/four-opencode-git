@@ -2,24 +2,39 @@
 // Copyright (c) 2025-2026 Four Bytes
 
 /**
- * User-visible warnings through opencode's log API. Console output would break
- * the TUI, so nothing here falls back to `console.*` — without a client the
- * warning is dropped.
+ * Warnings through the host's logging channel. Console output would break the
+ * TUI, so nothing here falls back to `console.*`: V1 uses `client.app.log`,
+ * V2 installs the JSONL debug logger, and without either the warning is
+ * dropped.
  */
+
+export type LogLevel = 'debug' | 'info' | 'warn' | 'error';
+
+/**
+ * Abstraction over the two runtimes:
+ * - V1: `client.app.log({ body: { service, level, message } })`
+ * - V2: the server part has no `app.log`; its setup installs a logger.
+ */
+export type PluginLogger = (level: LogLevel, message: string) => void;
 
 interface LogClient {
   app?: {
     log?: (opts: {
-      body: { service: string; level: 'debug' | 'info' | 'warn' | 'error'; message: string };
+      body: { service: string; level: LogLevel; message: string };
     }) => unknown;
   };
 }
 
 let client: LogClient | undefined;
+let logger: PluginLogger | undefined;
 const warned = new Set<string>();
 
 export function setPluginClient(c: unknown): void {
   client = c as LogClient | undefined;
+}
+
+export function setPluginLogger(l: PluginLogger | undefined): void {
+  logger = l;
 }
 
 /** Emit `message` once per `key` for the lifetime of the process. Never throws. */
@@ -27,6 +42,10 @@ export function warnOnce(key: string, message: string): void {
   if (warned.has(key)) return;
   warned.add(key);
   try {
+    if (logger) {
+      logger('warn', message);
+      return;
+    }
     const result = client?.app?.log?.({
       body: { service: 'four-opencode-git', level: 'warn', message },
     });

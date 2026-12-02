@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2025-2026 Four Bytes
 
-import type { Plugin } from '@opencode-ai/plugin';
+import type { Plugin as V1Plugin, ToolDefinition } from '@opencode-ai/plugin';
+import { Plugin } from '@opencode/plugin';
+import { toV2Registration } from './lib/v2-adapter';
+import type { V2ToolEditor } from './lib/v2-adapter';
 import { gitDiffTool } from './tools/git-diff';
 import { gitStatusTool } from './tools/git-status';
 import { gitLogStructuredTool } from './tools/git-log-structured';
@@ -57,19 +60,144 @@ import { forgejoPrCommentsTool } from './tools/forgejo-pr-comments';
 import { forgejoRepoListTool } from './tools/forgejo-repo-list';
 import { forgejoRepoCreateTool } from './tools/forgejo-repo-create';
 import { forgejoRepoArchiveTool } from './tools/forgejo-repo-archive';
-import { setPluginClient } from './lib/plugin-log';
+import { setPluginClient, setPluginLogger } from './lib/plugin-log';
+import { logDebugEvent } from './lib/debug-logger';
 import { IssueSliceLayer } from './layers/issue-slice';
 
-const FourOpencodeGit: Plugin = async (ctx) => {
+const PLUGIN_ID = 'four-opencode-git';
+
+// Provider-specific tools that DUPLICATE forge_* / issue_list are legacy: off by
+// default, re-enabled with FOUR_GIT_LEGACY_TOOLS=1. Use the forge_* tools instead.
+// Provider-only tools with no forge_* equivalent stay always-on (see below).
+function legacyToolsEnabled(): boolean {
+  return process.env.FOUR_GIT_LEGACY_TOOLS === '1';
+}
+
+/**
+ * The single source of truth for tool names and implementations. Both the V1
+ * `tool` map and the V2 `ctx.tool.transform` registration are built from this.
+ */
+function buildToolMap(legacyEnabled: boolean): Record<string, ToolDefinition> {
+  return {
+    // ── Always on: git core, forge-agnostic dispatchers ──
+    git_diff: gitDiffTool,
+    git_status: gitStatusTool,
+    git_log_structured: gitLogStructuredTool,
+    git_analyze: gitAnalyze,
+    issue_list: issueListTool,
+    forge_issue_close: forgeIssueCloseTool,
+    forge_issue_create: forgeIssueCreateTool,
+    forge_issue_get: forgeIssueGetTool,
+    forge_issue_comment_list: forgeIssueCommentListTool,
+    forge_issue_comment_create: forgeIssueCommentCreateTool,
+    forge_pr_create: forgePrCreateTool,
+    forge_pr_status: forgePrStatusTool,
+    forge_pr_comments: forgePrCommentsTool,
+    forge_pr_review: forgePrReviewTool,
+    forge_pr_merge: forgePrMergeTool,
+    forge_pr_close: forgePrCloseTool,
+    forge_label_list: forgeLabelListTool,
+    forge_label_create: forgeLabelCreateTool,
+    forge_label_apply: forgeLabelApplyTool,
+    forge_label_remove: forgeLabelRemoveTool,
+    forge_reaction_add: forgeReactionAddTool,
+    forge_reaction_list: forgeReactionListTool,
+
+    // ── Always on: provider-specific tools with no forge_* equivalent ──
+    gh_bot_review: ghBotReviewTool,
+    gh_branch_cleanup: ghBranchCleanupTool,
+    gh_release_info: ghReleaseInfoTool,
+    gh_pr_comment: ghPrCommentTool,
+    gh_issue_edit: ghIssueEditTool,
+    forgejo_repo_list: forgejoRepoListTool,
+    forgejo_repo_create: forgejoRepoCreateTool,
+    forgejo_repo_archive: forgejoRepoArchiveTool,
+    gitlab_mr_comment: gitlabMrCommentTool,
+
+    // ── Legacy profile: provider-specific duplicates of forge_* / issue_list ──
+    ...(legacyEnabled
+      ? {
+          gh_issue_list: ghIssueListTool,
+          gh_issue_close: ghIssueCloseTool,
+          gh_issue_create: ghIssueCreateTool,
+          gh_pr_status: ghPrStatusTool,
+          gh_pr_create: ghPrCreateTool,
+          gh_pr_comments: ghPrCommentsTool,
+          gh_pr_review: ghPrReviewTool,
+          gh_pr_merge: ghPrMergeTool,
+          gh_pr_close: ghPrCloseTool,
+          gh_issue_view: ghIssueViewTool,
+          gitlab_mr_create: gitlabMrCreateTool,
+          gitlab_mr_status: gitlabMrStatusTool,
+          gitlab_issue_list: gitlabIssueListTool,
+          forgejo_issue_list: forgejoIssueListTool,
+          forgejo_issue_view: forgejoIssueViewTool,
+          forgejo_issue_close: forgejoIssueCloseTool,
+          forgejo_issue_create: forgejoIssueCreateTool,
+          forgejo_issue_comment: forgejoIssueCommentTool,
+          forgejo_issue_comments: forgejoIssueCommentsTool,
+          forgejo_pr_status: forgejoPrStatusTool,
+          forgejo_pr_create: forgejoPrCreateTool,
+          forgejo_pr_merge: forgejoPrMergeTool,
+          forgejo_pr_close: forgejoPrCloseTool,
+          forgejo_pr_comments: forgejoPrCommentsTool,
+        }
+      : {}),
+  };
+}
+
+// ────────────────────────────────────────────────────────────────
+// V2 (Promise plugin API)
+// ────────────────────────────────────────────────────────────────
+
+const v2Plugin = Plugin.define({
+  id: PLUGIN_ID,
+  async setup(ctx) {
+    // V2 has no `client.app.log` (`App` is only `{ name, version, channel }`)
+    // and console output in plugin mode breaks the TUI. Diagnostics go to the
+    // plugin's JSONL debug channel instead
+    // (~/.cache/opencode/four-opencode-git/debug-YYYY-MM-DD.jsonl, CC_DEBUG=true).
+    setPluginClient(undefined);
+    setPluginLogger((level, message) => {
+      logDebugEvent('plugin.warn', { level, message });
+    });
+
+    const directory = ctx.location.directory;
+    const toolMap = buildToolMap(legacyToolsEnabled());
+
+    await ctx.tool.transform((editor) => {
+      const v2Editor = editor as unknown as V2ToolEditor;
+      for (const [name, def] of Object.entries(toolMap)) {
+        v2Editor.add(toV2Registration(name, def, directory));
+      }
+    });
+
+    const issueSlice = new IssueSliceLayer();
+    await ctx.session.hook('context', async (event) => {
+      try {
+        const content = await issueSlice.generate();
+        if (content.content.trim()) {
+          event.system.push({ type: 'text', text: content.content });
+        }
+      } catch {
+        // non-blocking
+      }
+    });
+  },
+});
+
+// ────────────────────────────────────────────────────────────────
+// V1 (object entrypoint, OpenCode >= 1.18.29)
+// ────────────────────────────────────────────────────────────────
+
+const server: V1Plugin = async (ctx) => {
+  // A prior V2 setup may have installed a console logger; V1 must stay console-free.
+  setPluginLogger(undefined);
   setPluginClient(ctx?.client);
-  // Provider-specific tools that DUPLICATE forge_* / issue_list are legacy: off by
-  // default, re-enabled with FOUR_GIT_LEGACY_TOOLS=1. Use the forge_* tools instead.
-  // Provider-only tools with no forge_* equivalent stay always-on (see below).
-  const legacyEnabled = process.env.FOUR_GIT_LEGACY_TOOLS === '1';
   const issueSlice = new IssueSliceLayer();
 
   return {
-    "experimental.chat.system.transform": async (_input, output) => {
+    'experimental.chat.system.transform': async (_input: unknown, output: { system: string[] }) => {
       try {
         const content = await issueSlice.generate();
         if (content.content.trim()) output.system.push(content.content);
@@ -77,73 +205,14 @@ const FourOpencodeGit: Plugin = async (ctx) => {
         // non-blocking
       }
     },
-    tool: {
-      // ── Always on: git core, forge-agnostic dispatchers ──
-      git_diff: gitDiffTool,
-      git_status: gitStatusTool,
-      git_log_structured: gitLogStructuredTool,
-      git_analyze: gitAnalyze,
-      issue_list: issueListTool,
-      forge_issue_close: forgeIssueCloseTool,
-      forge_issue_create: forgeIssueCreateTool,
-      forge_issue_get: forgeIssueGetTool,
-      forge_issue_comment_list: forgeIssueCommentListTool,
-      forge_issue_comment_create: forgeIssueCommentCreateTool,
-      forge_pr_create: forgePrCreateTool,
-      forge_pr_status: forgePrStatusTool,
-      forge_pr_comments: forgePrCommentsTool,
-      forge_pr_review: forgePrReviewTool,
-      forge_pr_merge: forgePrMergeTool,
-      forge_pr_close: forgePrCloseTool,
-      forge_label_list: forgeLabelListTool,
-      forge_label_create: forgeLabelCreateTool,
-      forge_label_apply: forgeLabelApplyTool,
-      forge_label_remove: forgeLabelRemoveTool,
-      forge_reaction_add: forgeReactionAddTool,
-      forge_reaction_list: forgeReactionListTool,
-
-      // ── Always on: provider-specific tools with no forge_* equivalent ──
-      gh_bot_review: ghBotReviewTool,
-      gh_branch_cleanup: ghBranchCleanupTool,
-      gh_release_info: ghReleaseInfoTool,
-      gh_pr_comment: ghPrCommentTool,
-      gh_issue_edit: ghIssueEditTool,
-      forgejo_repo_list: forgejoRepoListTool,
-      forgejo_repo_create: forgejoRepoCreateTool,
-      forgejo_repo_archive: forgejoRepoArchiveTool,
-      gitlab_mr_comment: gitlabMrCommentTool,
-
-      // ── Legacy profile: provider-specific duplicates of forge_* / issue_list ──
-      ...(legacyEnabled
-        ? {
-            gh_issue_list: ghIssueListTool,
-            gh_issue_close: ghIssueCloseTool,
-            gh_issue_create: ghIssueCreateTool,
-            gh_pr_status: ghPrStatusTool,
-            gh_pr_create: ghPrCreateTool,
-            gh_pr_comments: ghPrCommentsTool,
-            gh_pr_review: ghPrReviewTool,
-            gh_pr_merge: ghPrMergeTool,
-            gh_pr_close: ghPrCloseTool,
-            gh_issue_view: ghIssueViewTool,
-            gitlab_mr_create: gitlabMrCreateTool,
-            gitlab_mr_status: gitlabMrStatusTool,
-            gitlab_issue_list: gitlabIssueListTool,
-            forgejo_issue_list: forgejoIssueListTool,
-            forgejo_issue_view: forgejoIssueViewTool,
-            forgejo_issue_close: forgejoIssueCloseTool,
-            forgejo_issue_create: forgejoIssueCreateTool,
-            forgejo_issue_comment: forgejoIssueCommentTool,
-            forgejo_issue_comments: forgejoIssueCommentsTool,
-            forgejo_pr_status: forgejoPrStatusTool,
-            forgejo_pr_create: forgejoPrCreateTool,
-            forgejo_pr_merge: forgejoPrMergeTool,
-            forgejo_pr_close: forgejoPrCloseTool,
-            forgejo_pr_comments: forgejoPrCommentsTool,
-          }
-        : {}),
-    },
+    tool: buildToolMap(legacyToolsEnabled()),
   };
+};
+
+// One default export: V2 calls `setup`, V1 (>= 1.18.29) calls `server`.
+const FourOpencodeGit = {
+  ...v2Plugin,
+  server,
 };
 
 export default FourOpencodeGit;
