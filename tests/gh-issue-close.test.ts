@@ -62,12 +62,12 @@ describe('interpretIssueView', () => {
     expect(result.refs).toEqual([]);
   });
 
-  it('does not crash on a gh error string (unknown JSON field)', () => {
-    const result = interpretIssueView('unknown JSON field: "closedByPullRequestsReferences"');
+  it('does not crash on unparseable gh output (an error message instead of JSON)', () => {
+    const result = interpretIssueView('not JSON — gh printed a warning to stdout');
 
     expect(result.ok).toBe(false);
     expect(result.alreadyClosed).toBe(false);
-    expect(result.error).toContain('closedByPullRequestsReferences');
+    expect(result.error).toContain('unparseable gh issue view output');
   });
 
   it('treats a missing state as not closed', () => {
@@ -175,6 +175,20 @@ describe('closeGhIssue', () => {
     expect(calls.filter((c) => c.startsWith('issue view'))).toHaveLength(2);
     expect(output).not.toContain('✓ Issue #');
     expect(output).toContain('✗ Issue #95 is still OPEN');
+  });
+
+  it('reports an unconfirmed close when the verification view fails, without a success line', async () => {
+    const calls = scriptRunGh({ refs: [], verifyFails: true });
+
+    const output = await closeGhIssue(REPO, ISSUE, undefined, 'should not post', '/tmp');
+
+    // first view ok, second view (the verify) throws
+    expect(calls.filter((c) => c.startsWith('issue view'))).toHaveLength(2);
+    expect(output).toContain('Could not verify');
+    expect(output).not.toContain('✓');
+    expect(output).not.toContain('closed as "completed"');
+    expect(calls.some((c) => c.startsWith('issue comment'))).toBe(false);
+    expect(output).toContain('Comment skipped');
   });
 
   it('posts the comment only after a confirmed close', async () => {

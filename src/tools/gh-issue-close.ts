@@ -48,8 +48,8 @@ const CLOSED_BY_PRS_QUERY = `query($owner: String!, $name: String!, $issue: Int!
 
 /**
  * Map `gh issue view --json number,title,state` output to a close decision.
- * Pure: unparseable input (e.g. an error string from an older gh that rejected
- * a field) yields `ok: false` instead of throwing.
+ * Pure: unparseable input (e.g. an error message on stdout) yields `ok: false`
+ * instead of throwing.
  *
  * @param raw  stdout of `gh issue view`
  * @param refs PRs that closed the issue, when known (GraphQL lookup)
@@ -92,6 +92,14 @@ export function interpretIssueView(
   };
 }
 
+interface ClosedByPrRefsResponse {
+  data?: {
+    repository?: {
+      issue?: { closedByPullRequestsReferences?: { nodes?: unknown } } | null;
+    } | null;
+  } | null;
+}
+
 /**
  * Extract the PR references from a `closedByPullRequestsReferences` GraphQL
  * response. Returns `null` when the answer is unusable, so a caller can report
@@ -105,7 +113,7 @@ export function parseClosedByPrRefs(raw: string): ClosedByPrRef[] | null {
     return null;
   }
 
-  const data = parsed as any;
+  const data = parsed as ClosedByPrRefsResponse | null;
   const nodes = data?.data?.repository?.issue?.closedByPullRequestsReferences?.nodes;
   if (!Array.isArray(nodes)) return null;
 
@@ -195,13 +203,15 @@ export async function closeGhIssue(
       return `Error viewing issue #${issueNum}: ${msg}`;
     }
 
+    const view = interpretIssueView(viewJson);
+
+    if (!view.ok) {
+      return `Error viewing issue #${issueNum}: ${view.error ?? 'invalid gh issue view output'}`;
+    }
+
     // ── Step 2: Zombie detection via GraphQL (degrades, never aborts) ──
     const refsResult = await fetchClosedByPrRefs(repo, issueNum, cwd);
-    const issueView = interpretIssueView(viewJson, refsResult ?? []);
-
-    if (!issueView.ok) {
-      return `Error viewing issue #${issueNum}: ${issueView.error ?? 'invalid gh issue view output'}`;
-    }
+    const issueView: IssueViewInterpretation = { ...view, refs: refsResult ?? [] };
 
     const outputLines: string[] = [];
 
