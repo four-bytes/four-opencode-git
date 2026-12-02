@@ -1,10 +1,10 @@
 name: CI
 
 on:
-  push:
-    branches: [main]
-  pull_request:
-    branches: [main]
+  # GitHub-hosted runners are not assigned to this org (see
+  # four-bytes/four-opencode-plugins#81). Keep the job for when they return;
+  # run it manually from the Actions tab.
+  workflow_dispatch:
 
 jobs:
   ci:
