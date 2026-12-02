@@ -115,6 +115,8 @@ eq([...v2Legacy.tools.keys()].sort(), v1LegacyNames, "V2 legacy tool names equal
 
 for (const [name, def] of v2Legacy.tools) {
   assert(def.input && def.input.type === "object", "legacy schema type object: " + name);
+  assert(def.input.properties && typeof def.input.properties === "object",
+    "legacy schema has properties: " + name);
   assert(!Object.prototype.hasOwnProperty.call(def.input, "$schema"), "legacy schema has no $schema: " + name);
 }
 delete process.env.FOUR_GIT_LEGACY_TOOLS;

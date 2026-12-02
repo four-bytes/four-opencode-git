@@ -61,6 +61,7 @@ import { forgejoRepoListTool } from './tools/forgejo-repo-list';
 import { forgejoRepoCreateTool } from './tools/forgejo-repo-create';
 import { forgejoRepoArchiveTool } from './tools/forgejo-repo-archive';
 import { setPluginClient, setPluginLogger } from './lib/plugin-log';
+import { logDebugEvent } from './lib/debug-logger';
 import { IssueSliceLayer } from './layers/issue-slice';
 
 const PLUGIN_ID = 'four-opencode-git';
@@ -152,15 +153,13 @@ function buildToolMap(legacyEnabled: boolean): Record<string, ToolDefinition> {
 const v2Plugin = Plugin.define({
   id: PLUGIN_ID,
   async setup(ctx) {
-    // V2 has no `client.app.log`; the server part may log to the host console.
-    // Keep the same once-per-key behaviour as the V1 path.
+    // V2 has no `client.app.log` (`App` is only `{ name, version, channel }`)
+    // and console output in plugin mode breaks the TUI. Diagnostics go to the
+    // plugin's JSONL debug channel instead
+    // (~/.cache/opencode/four-opencode-git/debug-YYYY-MM-DD.jsonl, CC_DEBUG=true).
     setPluginClient(undefined);
     setPluginLogger((level, message) => {
-      const line = `[${PLUGIN_ID}] ${message}`;
-      if (level === 'error') console.error(line);
-      else if (level === 'warn') console.warn(line);
-      else if (level === 'debug') console.debug(line);
-      else console.info(line);
+      logDebugEvent('plugin.warn', { level, message });
     });
 
     const directory = ctx.location.directory;

@@ -100,6 +100,11 @@ describe("four-opencode-git", () => {
     // Legacy provider duplicates stay off by default.
     expect(tools.has("gh_issue_list")).toBe(false);
     expect(tools.has("gitlab_mr_create")).toBe(false);
+    // `forge_pr_close` covers GitHub + Forgejo, so the provider close tools are
+    // legacy-only by design (moved in #78/#79).
+    expect(tools.has("forge_pr_close")).toBe(true);
+    expect(tools.has("gh_pr_close")).toBe(false);
+    expect(tools.has("forgejo_pr_close")).toBe(false);
 
     const diff = tools.get("git_diff")!;
     expect(diff.description.length).toBeGreaterThan(0);
@@ -133,6 +138,8 @@ describe("four-opencode-git", () => {
     expect(tools.has("gh_issue_list")).toBe(true);
     expect(tools.has("gitlab_mr_create")).toBe(true);
     expect(tools.has("forgejo_pr_comments")).toBe(true);
+    expect(tools.has("gh_pr_close")).toBe(true);
+    expect(tools.has("forgejo_pr_close")).toBe(true);
   });
 
   test("V1 server still returns the hook and tool map", async () => {
@@ -208,14 +215,36 @@ describe("four-opencode-git", () => {
     expect(result).toEqual({ content: "plain text" });
   });
 
-  test("toV2Registration unwraps an { output } result as content", async () => {
+  test("toV2Registration preserves metadata from an { output, metadata } result", async () => {
     const registration = toV2Registration(
       "objecty",
       makeDef(() => ({ output: "structured output", metadata: { extra: true } })),
       process.cwd(),
     );
     const result = await registration.execute({ name: "x" }, V2_CTX);
-    expect(result).toEqual({ content: "structured output" });
+    expect(result).toEqual({
+      content: "structured output",
+      metadata: { extra: true },
+    });
+  });
+
+  test("toV2Registration maps V1 attachments to V2 file content blocks", async () => {
+    const registration = toV2Registration(
+      "attached",
+      makeDef(() => ({
+        title: "v1 title (not representable in V2)",
+        output: "see attached",
+        attachments: [{ type: "file" as const, mime: "image/png", url: "file:///tmp/a.png", filename: "a.png" }],
+      })),
+      process.cwd(),
+    );
+    const result = await registration.execute({ name: "x" }, V2_CTX);
+    expect(result).toEqual({
+      content: [
+        { type: "text", text: "see attached" },
+        { type: "file", uri: "file:///tmp/a.png", mime: "image/png", name: "a.png" },
+      ],
+    });
   });
 
   test("toV2Registration strips unknown/extra input keys via zod", async () => {
@@ -277,7 +306,24 @@ describe("four-opencode-git", () => {
     expect(reads).toBe(2);
   });
 
-  test("a prior V2 setup does not leave its console logger for the V1 path", async () => {
+  test("V2 plugin warnings never reach the console", async () => {
+    const spies = [
+      spyOn(console, "log").mockImplementation(() => {}),
+      spyOn(console, "info").mockImplementation(() => {}),
+      spyOn(console, "warn").mockImplementation(() => {}),
+      spyOn(console, "error").mockImplementation(() => {}),
+      spyOn(console, "debug").mockImplementation(() => {}),
+    ];
+    try {
+      await setupV2();
+      warnOnce(`v2-console-${Date.now()}-${Math.random()}`, "hello from V2");
+      for (const spy of spies) expect(spy).not.toHaveBeenCalled();
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+    }
+  });
+
+  test("a prior V2 setup does not leave its logger for the V1 path", async () => {
     const logs: Array<{ level: string; message: string }> = [];
     const clientLog = (opts: { body: { level: string; message: string } }) => {
       logs.push({ level: opts.body.level, message: opts.body.message });

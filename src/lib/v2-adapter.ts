@@ -2,7 +2,7 @@
 // Copyright (c) 2025-2026 Four Bytes
 
 import { tool } from '@opencode-ai/plugin';
-import type { ToolContext, ToolDefinition } from '@opencode-ai/plugin';
+import type { ToolContext, ToolDefinition, ToolResult } from '@opencode-ai/plugin';
 
 /**
  * Structural view of the OpenCode V2 tool context. The concrete type lives in
@@ -20,12 +20,34 @@ export interface V2ToolEditor {
   add(tool: V2ToolRegistration): void;
 }
 
+/** V2 text content block, as accepted by `@opencode/plugin`'s `Tool.Result`. */
+export interface V2TextContent {
+  type: 'text';
+  text: string;
+}
+
+/** V2 file content block, as accepted by `@opencode/plugin`'s `Tool.Result`. */
+export interface V2FileContent {
+  type: 'file';
+  uri: string;
+  mime: string;
+  name?: string;
+}
+
+export type V2Content = V2TextContent | V2FileContent;
+
+/** The `Tool.Result` subset V2 accepts: content/metadata (V2 has no `title`). */
+export interface V2ToolResult {
+  content: string | V2Content[];
+  metadata?: Record<string, unknown>;
+}
+
 /** One tool registration the V2 fine-grained API accepts. */
 export interface V2ToolRegistration {
   name: string;
   description: string;
   input: unknown;
-  execute: (input: unknown, context: V2ExecuteContext) => Promise<{ content: string }>;
+  execute: (input: unknown, context: V2ExecuteContext) => Promise<V2ToolResult>;
 }
 
 /**
@@ -45,18 +67,34 @@ export function toJsonSchema(def: ToolDefinition): Record<string, unknown> {
   return json;
 }
 
-/** V1 tools return a string or a ToolResult object; V2 always wants `content`. */
-export function toolResultToContent(result: unknown): string {
-  if (typeof result === 'string') return result;
-  if (result && typeof result === 'object') {
-    const output = (result as { output?: unknown }).output;
-    if (typeof output === 'string') return output;
-  }
-  try {
-    return JSON.stringify(result, null, 2) ?? String(result);
-  } catch {
-    return String(result);
-  }
+/**
+ * Normalises a V1 tool result into the V2 `Tool.Result` shape.
+ *
+ * V1's `{ title, output, metadata, attachments }` maps to V2 as: `output` →
+ * `content`, `metadata` → `metadata`, and `attachments` → file content blocks
+ * (`url`/`filename` become `uri`/`name`). V2 `Tool.Result` has no `title`
+ * field, so the V1 title cannot be carried over.
+ */
+export function toV2Result(result: ToolResult): V2ToolResult {
+  if (typeof result === 'string') return { content: result };
+
+  const metadata = result.metadata as Record<string, unknown> | undefined;
+  const extra = metadata ? { metadata } : {};
+  const attachments = result.attachments ?? [];
+  if (attachments.length === 0) return { content: result.output, ...extra };
+
+  return {
+    content: [
+      { type: 'text', text: result.output },
+      ...attachments.map((attachment) => ({
+        type: 'file' as const,
+        uri: attachment.url,
+        mime: attachment.mime,
+        ...(attachment.filename ? { name: attachment.filename } : {}),
+      })),
+    ],
+    ...extra,
+  };
 }
 
 /**
@@ -103,7 +141,7 @@ export function toV2Registration(
       // Re-parse through zod so defaults/coercions behave exactly like V1.
       const input = schema.parse(rawInput ?? {}) as Parameters<typeof definition.execute>[0];
       const result = await definition.execute(input, v1ToolContext(directory, context));
-      return { content: toolResultToContent(result) };
+      return toV2Result(result);
     },
   };
 }

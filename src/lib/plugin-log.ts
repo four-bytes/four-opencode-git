@@ -2,10 +2,10 @@
 // Copyright (c) 2025-2026 Four Bytes
 
 /**
- * User-visible warnings through the host's logging channel. Console output
- * would break the V1 TUI, so nothing here falls back to `console.*` unless the
- * V2 adapter explicitly installs a server-side logger. Without any logger the
- * warning is dropped.
+ * Warnings through the host's logging channel. Console output would break the
+ * TUI, so nothing here falls back to `console.*`: V1 uses `client.app.log`,
+ * V2 installs the JSONL debug logger, and without either the warning is
+ * dropped.
  */
 
 export type LogLevel = 'debug' | 'info' | 'warn' | 'error';
