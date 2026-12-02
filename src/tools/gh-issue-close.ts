@@ -9,11 +9,145 @@ import { logDebugEvent } from '../lib/debug-logger';
 // Types
 // ────────────────────────────────────────────────────────────────
 
-interface IssueView {
+export interface ClosedByPrRef {
+  number: number;
+  url: string;
+}
+
+export interface IssueViewInterpretation {
+  /** False when `gh issue view` produced something that is not a JSON object. */
+  ok: boolean;
   number: number;
   title: string;
+  /** Normalized to upper case — `gh` reports "OPEN" / "CLOSED". */
   state: string;
-  closedByPullRequestsReferences: Array<{ number: number; url: string }>;
+  alreadyClosed: boolean;
+  refs: ClosedByPrRef[];
+  error?: string;
+}
+
+// The only fields requested from `gh issue view`. `closedByPullRequestsReferences`
+// is NOT requested: it exists in `gh issue view --json` only since gh 2.73.0
+// (cli/cli #10941) and older CLIs reject the whole field list. The references are
+// fetched over GraphQL instead (see CLOSED_BY_PRS_QUERY).
+const VIEW_FIELDS = 'number,title,state';
+
+const CLOSED_BY_PRS_QUERY = `query($owner: String!, $name: String!, $issue: Int!) {
+  repository(owner: $owner, name: $name) {
+    issue(number: $issue) {
+      closedByPullRequestsReferences(first: 20) {
+        nodes { number url }
+      }
+    }
+  }
+}`;
+
+// ────────────────────────────────────────────────────────────────
+// Pure helpers — exported for fixture tests
+// ────────────────────────────────────────────────────────────────
+
+/**
+ * Map `gh issue view --json number,title,state` output to a close decision.
+ * Pure: unparseable input (e.g. an error string from an older gh that rejected
+ * a field) yields `ok: false` instead of throwing.
+ *
+ * @param raw  stdout of `gh issue view`
+ * @param refs PRs that closed the issue, when known (GraphQL lookup)
+ */
+export function interpretIssueView(
+  raw: string,
+  refs: ClosedByPrRef[] = []
+): IssueViewInterpretation {
+  const failed = (error: string): IssueViewInterpretation => ({
+    ok: false,
+    number: 0,
+    title: '',
+    state: '',
+    alreadyClosed: false,
+    refs: [],
+    error,
+  });
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return failed(`unparseable gh issue view output: ${raw.trim().slice(0, 200)}`);
+  }
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return failed(`unexpected gh issue view output: ${raw.trim().slice(0, 200)}`);
+  }
+
+  const view = parsed as { number?: unknown; title?: unknown; state?: unknown };
+  const state = String(view.state ?? '').toUpperCase();
+
+  return {
+    ok: true,
+    number: Number(view.number) || 0,
+    title: typeof view.title === 'string' ? view.title : '',
+    state,
+    alreadyClosed: state === 'CLOSED',
+    refs,
+  };
+}
+
+/**
+ * Extract the PR references from a `closedByPullRequestsReferences` GraphQL
+ * response. Returns `null` when the answer is unusable, so a caller can report
+ * "zombie detection unavailable" instead of "no linked PR".
+ */
+export function parseClosedByPrRefs(raw: string): ClosedByPrRef[] | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+
+  const data = parsed as any;
+  const nodes = data?.data?.repository?.issue?.closedByPullRequestsReferences?.nodes;
+  if (!Array.isArray(nodes)) return null;
+
+  return nodes
+    .filter(
+      (node): node is { number: number | string; url: string } =>
+        !!node && typeof node === 'object' && typeof node.url === 'string'
+    )
+    .map((node) => ({ number: Number(node.number) || 0, url: node.url }));
+}
+
+/** Best-effort closed-by-PR lookup. Never throws; `null` when unavailable. */
+async function fetchClosedByPrRefs(
+  repo: string,
+  issueNum: number,
+  cwd: string
+): Promise<ClosedByPrRef[] | null> {
+  const [owner, name] = repo.split('/');
+  if (!owner || !name) return null;
+
+  try {
+    const out = await runGh(
+      [
+        'api',
+        'graphql',
+        '-F',
+        `owner=${owner}`,
+        '-F',
+        `name=${name}`,
+        '-F',
+        `issue=${issueNum}`,
+        '-f',
+        `query=${CLOSED_BY_PRS_QUERY}`,
+      ],
+      cwd
+    );
+    return parseClosedByPrRefs(out);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    logDebugEvent('gh_issue_close.refs_unavailable', { issue: issueNum, error: msg });
+    return null;
+  }
 }
 
 // ────────────────────────────────────────────────────────────────
@@ -23,6 +157,10 @@ interface IssueView {
 /**
  * Close a GitHub issue with optional comment and zombie detection.
  * `reason` is `completed` / `not planned` (default: `completed`).
+ *
+ * The close is verified by re-reading the state: `gh issue close` exits 0 even
+ * when the issue is already closed, so a zero exit code alone is not success.
+ * The optional comment is posted only after the close is confirmed.
  */
 export async function closeGhIssue(
   repo: string,
@@ -45,48 +183,109 @@ export async function closeGhIssue(
       return `Error: Invalid reason "${normalizedReason}". Must be "completed" or "not planned".`;
     }
 
-    // ── Step 1: Check if issue is already closed ──
-    let issueView: IssueView;
+    // ── Step 1: Read the current state ──
+    let viewJson: string;
     try {
-      const viewJson = await runGh(
-        [
-          'issue',
-          'view',
-          String(issueNum),
-          '--repo',
-          repo,
-          '--json',
-          'number,title,state,closedByPullRequestsReferences',
-        ],
+      viewJson = await runGh(
+        ['issue', 'view', String(issueNum), '--repo', repo, '--json', VIEW_FIELDS],
         cwd
       );
-      issueView = JSON.parse(viewJson) as IssueView;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       return `Error viewing issue #${issueNum}: ${msg}`;
     }
 
-    if (issueView.state === 'closed') {
-      return `Issue #${issueNum} "${issueView.title}" is already closed. Nothing to do.`;
+    // ── Step 2: Zombie detection via GraphQL (degrades, never aborts) ──
+    const refsResult = await fetchClosedByPrRefs(repo, issueNum, cwd);
+    const issueView = interpretIssueView(viewJson, refsResult ?? []);
+
+    if (!issueView.ok) {
+      return `Error viewing issue #${issueNum}: ${issueView.error ?? 'invalid gh issue view output'}`;
     }
 
-    // ── Step 2: Zombie detection ──
-    const refs = issueView.closedByPullRequestsReferences || [];
-    const isZombie = refs.length > 0;
+    const outputLines: string[] = [];
 
-    let outputLines: string[] = [];
+    // ── Step 3: Already closed? Report, do not claim a close and do not comment ──
+    if (issueView.alreadyClosed) {
+      outputLines.push(`Issue #${issueNum} "${issueView.title}" is already closed. Nothing to do.`);
+      if (issueView.refs.length > 0) {
+        outputLines.push('   Closed by PR(s):');
+        for (const ref of issueView.refs) {
+          outputLines.push(`   • ${ref.url} (PR #${ref.number})`);
+        }
+      }
+      if (comment) {
+        outputLines.push('   Comment skipped — this call did not close the issue.');
+      }
+      logDebugEvent('gh_issue_close.already_closed', {
+        issue: issueNum,
+        refs: issueView.refs.length,
+      });
+      return outputLines.join('\n');
+    }
+
+    const isZombie = issueView.refs.length > 0;
 
     if (isZombie) {
       outputLines.push('⚠️  ZOMBIE ISSUE DETECTED');
       outputLines.push(`   Issue #${issueNum} "${issueView.title}" was closed by merged PR(s):`);
-      for (const ref of refs) {
+      for (const ref of issueView.refs) {
         outputLines.push(`   • ${ref.url} (PR #${ref.number})`);
       }
       outputLines.push('   The associated PR is merged but the issue remained open.');
       outputLines.push('');
+    } else if (refsResult === null) {
+      outputLines.push(
+        'ℹ Zombie detection unavailable (GraphQL lookup failed); continuing with the close.'
+      );
     }
 
-    // ── Step 3: Post optional comment ──
+    // ── Step 4: Close ──
+    try {
+      await runGh(
+        ['issue', 'close', String(issueNum), '--repo', repo, '--reason', normalizedReason],
+        cwd
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      outputLines.push(`✗ Failed to close issue: ${msg}`);
+      return outputLines.join('\n');
+    }
+
+    // ── Step 5: Verify — exit 0 does not prove the issue is closed ──
+    let after: IssueViewInterpretation | null = null;
+    try {
+      const afterJson = await runGh(
+        ['issue', 'view', String(issueNum), '--repo', repo, '--json', VIEW_FIELDS],
+        cwd
+      );
+      after = interpretIssueView(afterJson);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      logDebugEvent('gh_issue_close.verify_failed', { issue: issueNum, error: msg });
+      after = null;
+    }
+
+    if (!after?.ok) {
+      outputLines.push(
+        `⚠ Could not verify #${issueNum} after \`gh issue close\` — treat the close as unconfirmed.`
+      );
+      if (comment) outputLines.push('   Comment skipped — the close was not confirmed.');
+      return outputLines.join('\n');
+    }
+
+    if (!after.alreadyClosed) {
+      outputLines.push(
+        `✗ Issue #${issueNum} is still ${after.state || 'OPEN'} — \`gh issue close\` reported success but the issue is not closed.`
+      );
+      if (comment) outputLines.push('   Comment skipped — the issue was not closed.');
+      logDebugEvent('gh_issue_close.not_closed', { issue: issueNum, state: after.state });
+      return outputLines.join('\n');
+    }
+
+    outputLines.push(`✓ Issue #${issueNum} "${issueView.title}" closed as "${normalizedReason}"`);
+
+    // ── Step 6: Comment only after a confirmed close ──
     if (comment) {
       try {
         await runGh(
@@ -96,21 +295,8 @@ export async function closeGhIssue(
         outputLines.push(`✓ Comment posted on #${issueNum}`);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        outputLines.push(`⚠ Failed to post comment: ${msg}`);
+        outputLines.push(`⚠ Issue closed, but the comment failed: ${msg}`);
       }
-    }
-
-    // ── Step 4: Close the issue ──
-    try {
-      await runGh(
-        ['issue', 'close', String(issueNum), '--repo', repo, '--reason', normalizedReason],
-        cwd
-      );
-      outputLines.push(`✓ Issue #${issueNum} "${issueView.title}" closed as "${normalizedReason}"`);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      outputLines.push(`✗ Failed to close issue: ${msg}`);
-      return outputLines.join('\n');
     }
 
     logDebugEvent('gh_issue_close.done', { issue: issueNum, zombie: isZombie });
@@ -135,7 +321,7 @@ export const ghIssueCloseTool = tool({
     reason: tool.schema
       .string()
       .describe("Close reason: 'completed' or 'not planned' (default: 'completed')"),
-    comment: tool.schema.string().describe('Optional comment to post before closing'),
+    comment: tool.schema.string().describe('Optional comment to post after closing'),
     repo: tool.schema
       .string()
       .describe('GitHub repo in owner/repo format (defaults to current repo)'),
