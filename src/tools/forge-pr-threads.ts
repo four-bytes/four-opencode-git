@@ -12,7 +12,7 @@ import { logDebugEvent } from '../lib/debug-logger';
 
 export const forgePrThreadsTool = tool({
   description:
-    `List a PR's inline review threads with the id needed to resolve them, regardless of forge — one line per thread: id, state (resolved/outdated/collapsed), path:line, first author, first comment (truncated to ${THREAD_BODY_CAP} chars) and comment count. Open threads block merge where the branch ruleset requires thread resolution. Resolved threads are hidden unless include_resolved is set. Detects GitHub from the origin remote (override with backend); GitLab/Forgejo have no thread resolution API yet.`,
+    `List a PR's inline review threads with the id needed to resolve them, regardless of forge — one line per thread: id, state (resolved/outdated/collapsed), path:line, first author, first comment (truncated to ${THREAD_BODY_CAP} chars) and comment count. Open threads block merge where the branch ruleset requires thread resolution. Resolved threads are hidden unless include_resolved is set. Each thread prints its reply target (the first comment id, the only id forge_pr_reply_thread accepts). The query is capped at the first 100 threads and 100 comments per thread with no cursor following, so a very busy PR may omit threads. Detects GitHub from the origin remote (override with backend); GitLab/Forgejo have no thread resolution API yet.`,
   args: {
     pr: tool.schema.number().describe('PR number'),
     include_resolved: tool.schema

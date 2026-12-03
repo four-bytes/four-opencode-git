@@ -124,12 +124,15 @@ backend is missing, the tool says so in one line instead of guessing.
   marks open human threads
 - `forge_pr_threads` — inline review threads with the thread id needed to resolve them:
   state (open/resolved/outdated/collapsed), `path:line`, first author, first comment
-  (capped at 300 chars) and the numeric comment ids; resolved threads hidden unless
-  `include_resolved` is set
+  (capped at 300 chars) and the reply target (the first comment id); resolved threads
+  hidden unless `include_resolved` is set. Capped at `first: 100` threads and 100
+  comments per thread with no cursor following, so a very busy PR may omit threads
 - `forge_pr_resolve_thread` — resolve one thread by id (GraphQL `resolveReviewThread`)
   and report the `isResolved` GitHub returns instead of assuming success
 - `forge_pr_reply_thread` — reply inside a thread (REST
-  `POST /pulls/{pr}/comments/{commentId}/replies`); replying does not resolve it
+  `POST /pulls/{pr}/comments/{commentId}/replies`) using the thread's **first**
+  (top-level) comment id — replies to replies are rejected by the API; replying does
+  not resolve the thread
 - `forge_pr_review` — fetch reviews + review comments (Forgejo bundles them into
   `forge_pr_comments`); GitLab → not supported yet
 - `forge_pr_merge` — merge (default: squash + delete branch); refuses closed/conflicted PRs,

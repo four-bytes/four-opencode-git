@@ -134,6 +134,7 @@ describe('forge_pr_threads', () => {
       isCollapsed: false,
       author: 'bob',
       body: 'Fix this',
+      replyTargetId: '101',
       commentIds: ['101', '102'],
     });
     expect(mapped[1]).toMatchObject({ id: 'PRRT_resolved', isResolved: true });
@@ -142,6 +143,7 @@ describe('forge_pr_threads', () => {
       line: null,
       isOutdated: true,
       isCollapsed: true,
+      replyTargetId: '301',
       commentIds: ['301'],
     });
   });
@@ -172,7 +174,17 @@ describe('forge_pr_threads', () => {
     );
     expect(everything).toContain('GH PR #7 — 3 review thread(s)');
     expect(everything).toContain('PRRT_resolved [resolved] src/b.ts:3');
-    expect(everything).toContain('ids 101, 102');
+    expect(everything).toContain('reply target 201 (first)');
+  });
+
+  it('names the first comment id as the reply target so a later id is never picked', async () => {
+    runGhMock.mockImplementation(async () => threadsPayload(FIXTURES));
+
+    const output = await forgePrThreadsTool.execute({ pr: PR, repo: REPO, backend: 'github' }, ctx);
+
+    // Two comments: the target is marked first, the rest stay visible as non-targets.
+    expect(output).toContain('(2 comment(s); reply target 101 (first); all ids 101, 102)');
+    expect(output).not.toContain('reply target 102');
   });
 
   it('reports non-GitHub backends as unsupported instead of guessing', async () => {
@@ -220,6 +232,22 @@ describe('forge_pr_resolve_thread', () => {
     );
 
     expect(output).toContain('✗ Review thread PRRT_open is still unresolved');
+    expect(output).not.toContain('✓');
+  });
+
+  it('reports a response without resolveReviewThread.thread instead of claiming success', async () => {
+    runGhMock.mockImplementation(async () => JSON.stringify({
+        data: { resolveReviewThread: { thread: null } },
+      })
+    );
+
+    const output = await forgePrResolveThreadTool.execute(
+      { threadId: 'PRRT_open', repo: REPO, backend: 'github' },
+      ctx
+    );
+
+    expect(output).toContain('Error resolving review thread:');
+    expect(output).toContain('GraphQL response did not report isResolved for the thread');
     expect(output).not.toContain('✓');
   });
 

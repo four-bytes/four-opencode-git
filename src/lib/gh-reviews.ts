@@ -214,8 +214,15 @@ export interface GhReviewThreadView {
   /** First comment body, truncated to `THREAD_BODY_CAP` characters. */
   body: string;
   /**
-   * Numeric REST comment ids (`databaseId`) — the ids
-   * `forge_pr_reply_thread` accepts. GraphQL node ids are not usable there.
+   * The only id `forge_pr_reply_thread` accepts: the **first** comment of the
+   * thread (REST `databaseId`). The GitHub replies API rejects a reply to a
+   * reply, so later ids in `commentIds` are wrong targets. `null` when GitHub
+   * returned no numeric id.
+   */
+  replyTargetId: string | null;
+  /**
+   * Every numeric REST comment id (`databaseId`) of the thread, oldest first.
+   * GraphQL node ids are not usable for replies.
    */
   commentIds: string[];
 }
@@ -251,6 +258,10 @@ export function mapGhThreads(rawThreads: unknown): GhReviewThreadView[] {
   return (Array.isArray(rawThreads) ? rawThreads : []).map((t: any) => {
     const comments: any[] = Array.isArray(t?.comments?.nodes) ? t.comments.nodes : [];
     const first = comments[0];
+    const commentIds = comments
+      .map((c: any) => c?.databaseId)
+      .filter((id: unknown): id is number => typeof id === 'number')
+      .map((id: number) => String(id));
     return {
       id: typeof t?.id === 'string' ? t.id : '',
       path: typeof t?.path === 'string' ? t.path : '',
@@ -260,10 +271,8 @@ export function mapGhThreads(rawThreads: unknown): GhReviewThreadView[] {
       isCollapsed: t?.isCollapsed === true,
       author: typeof first?.author?.login === 'string' ? first.author.login : 'unknown',
       body: capBody(typeof first?.body === 'string' ? first.body : ''),
-      commentIds: comments
-        .map((c: any) => c?.databaseId)
-        .filter((id: unknown): id is number => typeof id === 'number')
-        .map((id: number) => String(id)),
+      replyTargetId: commentIds[0] ?? null,
+      commentIds,
     };
   });
 }
@@ -354,7 +363,10 @@ export function formatGhThreads(
       ...(t.isCollapsed ? ['collapsed'] : []),
     ].join(', ');
     const body = t.body ? `: ${t.body.split('\n')[0]}` : '';
-    const ids = t.commentIds.length > 0 ? `; ids ${t.commentIds.join(', ')}` : '';
+    const ids =
+      t.replyTargetId != null
+        ? `; reply target ${t.replyTargetId} (first)${t.commentIds.length > 1 ? `; all ids ${t.commentIds.join(', ')}` : ''}`
+        : '';
     return `  ${t.id} [${flags}] ${where} @${t.author}${body} (${t.commentIds.length} comment(s)${ids})`;
   });
 
