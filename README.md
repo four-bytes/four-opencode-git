@@ -9,6 +9,35 @@ Git analysis + GitHub/GitLab ops tools for opencode agents.
 "plugin": ["file:///path/to/four-opencode-git/dist/four-opencode-git.js"]
 ```
 
+## MCP server (`./mcp`)
+
+The same tools are also served over MCP (stdio), so an MCP client can use them
+without opencode. The adapter lives in this repo on purpose: the tool schemas and
+their Zod → JSON-Schema conversion must share one `zod` instance, otherwise every
+`.describe()` silently disappears.
+
+```jsonc
+// claude mcp add four-git -s user -- bun /path/to/four-opencode-git/dist/mcp.js --root /path/to/repo
+// or mcpServers in a client config:
+"four-git": {
+  "command": "bun",
+  "args": ["/path/to/four-opencode-git/dist/mcp.js", "--root", "/path/to/repo"]
+}
+```
+
+| Flag | Meaning |
+|---|---|
+| `--root <dir>` | **Mandatory.** Every tool's working directory. Missing / not a directory → exit 2 on stderr. |
+| `--read-only` | Default. Mutating tools are **not registered**, so they never appear in `tools/list`. |
+| `--allow-write` | Registers the mutating tools (issue/PR/label/reaction writes, repo archive, branch delete). |
+| `--list-tools` | Prints the tool list for the current mode and exits 0. |
+| `--help` | Usage, exit 0. |
+
+stdout carries JSON-RPC only; diagnostics go to stderr. `FOUR_GIT_LEGACY_TOOLS=1`
+also applies to the MCP entry (legacy profile: 55 tools instead of 31).
+`Tool.Result` is mapped to a single text block — `title`, `metadata` and
+`attachments` are dropped (no MCP channel for them on a call result).
+
 ## Tools (32 default · 54 with legacy profile)
 
 > **Legacy provider tools:** the provider-specific `gh_*`, `gitlab_*` and `forgejo_*` tools that

@@ -1,0 +1,284 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2025-2026 Four Bytes
+//
+// MCP adapter + server (#95): tools/list, two read tools against a throwaway
+// git repo, and the read-only boundary (a mutating tool must be absent, not
+// merely rejected). Runs offline through the SDK's in-memory transport.
+
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, join } from 'node:path';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { gitStatusTool } from '../src/tools/git-status';
+import { gitDiffTool } from '../src/tools/git-diff';
+import {
+  McpConfigError,
+  selectTools,
+  toCallToolResult,
+  toInputSchema,
+} from '../src/mcp/adapter';
+import { main } from '../src/mcp';
+import { buildMcpServer } from '../src/mcp/server';
+
+function git(cwd: string, ...args: string[]): void {
+  execFileSync('git', args, { cwd, stdio: 'ignore' });
+}
+
+function makeRepo(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'four-git-mcp-'));
+  git(dir, 'init', '--quiet', '--initial-branch=main');
+  git(dir, 'config', 'user.email', 'test@example.invalid');
+  git(dir, 'config', 'user.name', 'MCP Test');
+  writeFileSync(join(dir, 'tracked.txt'), 'first line\n');
+  git(dir, 'add', 'tracked.txt');
+  git(dir, 'commit', '--quiet', '-m', 'init');
+  return dir;
+}
+
+async function connect(options: { root: string; readOnly: boolean }) {
+  const built = buildMcpServer(options);
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await built.server.connect(serverTransport);
+
+  const client = new Client({ name: 'four-git-mcp-test', version: '0.0.0' });
+  await client.connect(clientTransport);
+
+  return {
+    client,
+    built,
+    async close() {
+      await client.close();
+      await built.server.close();
+    },
+  };
+}
+
+let repo: string;
+const ORIGINAL_LEGACY = process.env.FOUR_GIT_LEGACY_TOOLS;
+
+beforeAll(() => {
+  // Always-on profile only; the legacy profile is asserted separately.
+  delete process.env.FOUR_GIT_LEGACY_TOOLS;
+  repo = makeRepo();
+});
+
+afterAll(() => {
+  if (ORIGINAL_LEGACY === undefined) delete process.env.FOUR_GIT_LEGACY_TOOLS;
+  else process.env.FOUR_GIT_LEGACY_TOOLS = ORIGINAL_LEGACY;
+  rmSync(repo, { recursive: true, force: true });
+});
+
+describe('mcp adapter', () => {
+  test('toInputSchema keeps arg descriptions and leaves optional fields out of required', () => {
+    const schema = toInputSchema(gitStatusTool) as {
+      type?: string;
+      required?: string[];
+      properties?: Record<string, { description?: string }>;
+    };
+
+    expect(schema.type).toBe('object');
+    expect(schema.$schema).toBeUndefined();
+    // Descriptions survive only because schema and converter share one zod instance.
+    expect(schema.properties?.verbose?.description).toContain('changed paths');
+    expect(schema.properties?.refs?.description).toBeTruthy();
+    expect(schema.required ?? []).not.toContain('verbose');
+    expect(schema.required ?? []).not.toContain('directory');
+  });
+
+  test('toCallToolResult maps a string result to one text block', () => {
+    expect(toCallToolResult('plain output')).toEqual({
+      content: [{ type: 'text', text: 'plain output' }],
+    });
+  });
+
+  test('toCallToolResult keeps only output — title, metadata and attachments are dropped', () => {
+    const mapped = toCallToolResult({
+      title: 'a title',
+      output: 'the output',
+      metadata: { anything: true },
+      attachments: [{ type: 'file', mime: 'text/plain', url: 'file:///tmp/x' }],
+    });
+
+    expect(mapped).toEqual({ content: [{ type: 'text', text: 'the output' }] });
+  });
+
+  test('selectTools throws on an unclassified tool instead of defaulting it to read-only', () => {
+    const registry = { brand_new_tool: gitStatusTool } as unknown as Record<
+      string,
+      typeof gitStatusTool
+    >;
+    expect(() => selectTools(registry as never, { readOnly: true })).toThrow(McpConfigError);
+  });
+});
+
+describe('mcp server over an in-memory transport', () => {
+  test('read-only mode lists tools byte-identically and withholds every mutating tool', async () => {
+    const conn = await connect({ root: repo, readOnly: true });
+    try {
+      const { tools } = await conn.client.listTools();
+      const names = tools.map((tool) => tool.name);
+
+      expect(names).toContain('git_status');
+      expect(names).toContain('git_diff');
+      expect(names.length).toBe(15);
+      expect(conn.built.skipped.length).toBe(16);
+
+      // Absent from tools/list, not merely rejected at call time.
+      for (const mutating of ['forge_issue_create', 'gh_pr_comment', 'forge_pr_merge']) {
+        expect(names).not.toContain(mutating);
+      }
+
+      const status = tools.find((tool) => tool.name === 'git_status');
+      expect(status?.inputSchema.type).toBe('object');
+      expect(status?.description).toContain('Repo orientation');
+    } finally {
+      await conn.close();
+    }
+  });
+
+  test('git_status and git_diff answer from --root, not from the server cwd', async () => {
+    const conn = await connect({ root: repo, readOnly: true });
+    try {
+      const status = await conn.client.callTool({ name: 'git_status', arguments: {} });
+      const statusText = (status.content as { type: string; text: string }[])[0]!.text;
+      // The repo name in the header comes from `ctx.directory`, i.e. from --root.
+      expect(statusText).toContain(basename(repo));
+      expect(statusText).toContain('branch');
+
+      writeFileSync(join(repo, 'tracked.txt'), 'first line\nsecond line\n');
+
+      // `git_diff` declares staged/file/from/to as *required* in its Zod shape
+      // (src/tools/git-diff.ts:145-149) while treating them as optional; empty
+      // values are falsy and fall back to `git diff HEAD`. Reported as a finding,
+      // not fixed here (#95 is scoped to the MCP surface).
+      const diff = await conn.client.callTool({
+        name: 'git_diff',
+        arguments: { staged: false, file: '', from: '', to: '' },
+      });
+      const diffText = (diff.content as { type: string; text: string }[])[0]!.text;
+      expect(diffText.length).toBeGreaterThan(0);
+    } finally {
+      await conn.close();
+    }
+  });
+
+  test(
+    'the stdio entry returns real git output for both read tools',
+    async () => {
+      // A child process, because other test files install process-wide
+      // `mock.module('../src/lib/git-utils')` mocks (why: tests/ownership.test.ts).
+      const client = new Client({ name: 'four-git-mcp-stdio-test', version: '0.0.0' });
+      await client.connect(
+        new StdioClientTransport({
+          command: process.execPath,
+          args: [join(import.meta.dir, '..', 'src', 'mcp.ts'), '--root', repo],
+          stderr: 'pipe',
+        }),
+      );
+
+      try {
+        const status = await client.callTool({ name: 'git_status', arguments: {} });
+        const statusText = (status.content as { type: string; text: string }[])[0]!.text;
+        expect(statusText).toContain(`REPO — ${basename(repo)}`);
+        expect(statusText).toContain('main');
+
+        const diff = await client.callTool({
+          name: 'git_diff',
+          arguments: { staged: false, file: '', from: '', to: '' },
+        });
+        const diffText = (diff.content as { type: string; text: string }[])[0]!.text;
+        expect(diffText).toContain('tracked.txt');
+        expect(diffText).toContain('(modified)');
+      } finally {
+        await client.close();
+      }
+    },
+    30000,
+  );
+
+  test('--allow-write registers the mutating tools', async () => {
+    const conn = await connect({ root: repo, readOnly: false });
+    try {
+      const { tools } = await conn.client.listTools();
+      const names = tools.map((tool) => tool.name);
+
+      expect(names.length).toBe(31);
+      expect(names).toContain('forge_issue_create');
+      expect(names).toContain('gh_pr_comment');
+      expect(conn.built.skipped).toEqual([]);
+    } finally {
+      await conn.close();
+    }
+  });
+
+  test('a mutating tool is not callable in read-only mode', async () => {
+    const conn = await connect({ root: repo, readOnly: true });
+    try {
+      await expect(
+        conn.client.callTool({ name: 'forge_issue_create', arguments: { title: 'x' } }),
+      ).rejects.toThrow(/Unknown tool/);
+    } finally {
+      await conn.close();
+    }
+  });
+
+  test('invalid arguments come back as a tool error, not a crash', async () => {
+    const conn = await connect({ root: repo, readOnly: true });
+    try {
+      await expect(
+        conn.client.callTool({ name: 'git_diff', arguments: { staged: 'not-a-boolean' } }),
+      ).rejects.toThrow(/Invalid arguments for git_diff/);
+    } finally {
+      await conn.close();
+    }
+  });
+});
+
+describe('mcp cli', () => {
+  function capture() {
+    const out: string[] = [];
+    const err: string[] = [];
+    return {
+      out,
+      err,
+      io: { stdout: (text: string) => out.push(text), stderr: (text: string) => err.push(text) },
+    };
+  }
+
+  test('exits 2 with a stderr message when --root is missing', async () => {
+    const { io, out, err } = capture();
+    expect(await main([], io)).toBe(2);
+    expect(out.join('')).toBe('');
+    expect(err.join('')).toContain('--root is required');
+  });
+
+  test('exits 2 when --root does not exist or is not a directory', async () => {
+    const missing = capture();
+    expect(await main(['--root', join(repo, 'nope')], missing.io)).toBe(2);
+    expect(missing.err.join('')).toContain('does not exist');
+
+    const notADir = capture();
+    expect(await main(['--root', join(repo, 'tracked.txt')], notADir.io)).toBe(2);
+    expect(notADir.err.join('')).toContain('is not a directory');
+  });
+
+  test('rejects unknown flags with exit 2', async () => {
+    const { io, err } = capture();
+    expect(await main(['--root', repo, '--nope'], io)).toBe(2);
+    expect(err.join('')).toContain('Unknown flag: --nope');
+  });
+
+  test('--list-tools reports the read-only set and the withheld tools', async () => {
+    const { io, out } = capture();
+    expect(await main(['--root', repo, '--list-tools'], io)).toBe(0);
+    const listing = out.join('');
+    expect(listing).toContain('read-only');
+    expect(listing).toContain('git_status');
+    expect(listing).toContain('Withheld in read-only mode');
+    expect(listing).toContain('forge_issue_create');
+  });
+});

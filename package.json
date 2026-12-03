@@ -7,11 +7,12 @@
   "main": "./dist/four-opencode-git.js",
   "exports": {
     ".": "./dist/four-opencode-git.js",
-    "./server": "./dist/four-opencode-git.js"
+    "./server": "./dist/four-opencode-git.js",
+    "./mcp": "./dist/mcp.js"
   },
   "files": ["dist"],
   "scripts": {
-    "build": "bun build ./src/four-opencode-git.ts --outdir dist --target bun --format esm --external @opencode/plugin",
+    "build": "bun run scripts/build.ts",
     "postinstall": "bun run build",
     "test": "bun test",
     "lint": "bun run lint:ts",
@@ -19,6 +20,7 @@
   },
   "dependencies": {
     "@four-bytes/opencode-plugin-lib": "github:four-bytes/four-opencode-plugin-lib#v0.13.0",
+    "@modelcontextprotocol/sdk": "1.32.2",
     "@opencode-ai/plugin": "1.15.13",
     "@opencode/plugin": "2.4.3"
   },
