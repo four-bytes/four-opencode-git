@@ -27,7 +27,7 @@ their Zod → JSON-Schema conversion must share one `zod` instance, otherwise ev
 
 | Flag | Meaning |
 |---|---|
-| `--root <dir>` | **Mandatory.** Every tool's default working directory. Missing / not a directory → exit 2 on stderr. |
+| `--root <dir>` | **Mandatory for server mode.** Every tool's default working directory. Missing / not a directory → exit 2 on stderr. Not needed with `--help` or `--list-tools`. |
 | `--read-only` | Default. Mutating tools are **not registered**, so they never appear in `tools/list`. |
 | `--allow-write` | Registers the mutating tools (issue/PR/label/reaction writes, repo archive, branch delete). |
 | `--list-tools` | Prints the tool list for the current mode and exits 0. |
@@ -37,8 +37,11 @@ their Zod → JSON-Schema conversion must share one `zod` instance, otherwise ev
 `git_log_structured` and `git_analyze` accept a per-call `directory` argument that
 overrides it — existing plugin behaviour, intentionally preserved here.
 
-stdout carries JSON-RPC only; diagnostics go to stderr. `FOUR_GIT_LEGACY_TOOLS=1`
-also applies to the MCP entry (legacy profile: 55 tools instead of 31).
+stdout carries JSON-RPC only in server mode; `--help` and `--list-tools` print their
+text to stdout and exit. Diagnostics go to stderr. `FOUR_GIT_LEGACY_TOOLS=1`
+also applies to the MCP entry (legacy profile: 55 tools instead of 31). Both counts
+are registry totals: read-only mode — the default — registers only the non-mutating
+ones (15 of 31, 27 of 55 with the legacy profile).
 `Tool.Result` is mapped to a single text block — `title`, `metadata` and
 `attachments` are dropped (no MCP channel for them on a call result).
 

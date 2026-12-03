@@ -186,6 +186,10 @@ describe('mcp server over an in-memory transport', () => {
         expect(statusText).toContain(`REPO — ${basename(repo)}`);
         expect(statusText).toContain('main');
 
+        // Dirty the file here: the previous test writes the same content, but
+        // relying on that makes this test fail when run alone (order dependency).
+        writeFileSync(join(repo, 'tracked.txt'), 'first line\nsecond line\n');
+
         const diff = await client.callTool({
           name: 'git_diff',
           arguments: { staged: false, file: '', from: '', to: '' },
