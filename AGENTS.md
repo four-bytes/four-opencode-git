@@ -17,7 +17,9 @@ Collapses 7 metrics into 1 tool schema. Pass `metric` arg to route:
 - `ownership` — per-file/directory author breakdown
 - `blast_radius` — impact analysis: what breaks when touching a file
 - `trend` — curse score trajectory (growing risk detection)
-- `pr_risk` — uncommitted change risk (staged + unstaged)
+- `pr_risk` — change-set risk: uncommitted changes (staged + unstaged) by default;
+  pass `base`/`head` for a committed range (`git diff base...head` + commit list,
+  base defaults to `origin/main` then `main`, head to `HEAD`)
 
 ### issue_list — Forge-Agnostic Issue Dispatcher
 One tool, one schema, routed internally. Detects GitHub/GitLab/Forgejo from

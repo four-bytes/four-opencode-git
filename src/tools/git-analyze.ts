@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2025-2026 Four Bytes
 
+import { resolve } from "node:path";
 import { tool } from "@opencode-ai/plugin";
 import { curseScoreTool } from "./curse-score";
 import { busFactorTool } from "./bus-factor";
@@ -34,7 +35,7 @@ const dispatcher: Record<Metric, { execute(args: Record<string, unknown>, ctx: a
 
 export const gitAnalyze = tool({
   description:
-    "Analyze git history for risk, coupling, ownership, and trends. Choose metric: curse_score (dangerous files), bus_factor (orphan risk per directory), implicit_coupling (co-commit pairs), ownership (author breakdown), blast_radius (impact analysis), trend (risk trajectory), pr_risk (uncommitted change risk).",
+    "Analyze git history for risk, coupling, ownership, and trends. Choose metric: curse_score (dangerous files), bus_factor (orphan risk per directory), implicit_coupling (co-commit pairs), ownership (author breakdown), blast_radius (impact analysis), trend (risk trajectory), pr_risk (change-set risk — uncommitted by default, or a committed range via base/head).",
 
   args: {
     metric: tool.schema.enum(METRICS, "Analysis metric to run"),
@@ -47,10 +48,22 @@ export const gitAnalyze = tool({
     threshold: tool.schema.number().optional().describe("Minimum co-commit rate 0.0-1.0 (for implicit_coupling)"),
     path: tool.schema.string().optional().describe("Directory path (for bus_factor, ownership)"),
     window_days: tool.schema.number().optional().describe("Comparison window size in days (for trend)"),
+    base: tool.schema
+      .string()
+      .optional()
+      .describe(
+        "Base ref for pr_risk range mode (default: origin/main if it resolves, else main). Passing base or head switches pr_risk to committed-range analysis."
+      ),
+    head: tool.schema
+      .string()
+      .optional()
+      .describe("Head ref for pr_risk range mode (default: HEAD)"),
     directory: tool.schema
       .string()
       .optional()
-      .describe("Absolute path to the repository to inspect (default: current working directory)"),
+      .describe(
+        "Repository to inspect — absolute or relative to the current working directory (default: current working directory)"
+      ),
   },
 
   async execute(args, ctx) {
@@ -70,7 +83,9 @@ export const gitAnalyze = tool({
       }
     }
 
-    const override = directory as string | undefined;
+    // Accept absolute paths as-is and resolve relative ones against the cwd,
+    // so `directory` actually points git at that repository.
+    const override = directory ? resolve(directory) : undefined;
     const execCtx = override ? { ...ctx, directory: override } : ctx;
     return await fn.execute(cleanArgs, execCtx);
   },
