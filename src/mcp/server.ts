@@ -1,0 +1,139 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2025-2026 Four Bytes
+
+/**
+ * MCP server over stdio for the four-opencode-git tool set (#95).
+ *
+ * Both the transport entry (`src/mcp.ts`) and the in-memory transport test use
+ * this factory, so what the test exercises is the code that serves a real client.
+ *
+ * Deliberately built on the SDK's low-level `Server` instead of `McpServer`:
+ * `registerTool()` would re-derive each schema through its own converter, and the
+ * point here is to serve the tool's Zod schema through `toJSONSchema(…, {io:'input'})`
+ * unchanged (SPIKE-s2 §4.1).
+ */
+
+import { Server } from '@modelcontextprotocol/sdk/server/index.js';
+import {
+  CallToolRequestSchema,
+  ErrorCode,
+  ListToolsRequestSchema,
+  McpError,
+} from '@modelcontextprotocol/sdk/types.js';
+import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js';
+import type { ToolDefinition } from '@opencode-ai/plugin';
+import { buildToolMap, legacyToolsEnabled } from '../tool-registry';
+import {
+  makeToolContext,
+  parseToolInput,
+  selectTools,
+  toCallToolResult,
+  toInputSchema,
+  toolAccess,
+} from './adapter';
+
+export const SERVER_NAME = 'four-opencode-git';
+/** Keep in sync with `package.json` (`scripts/build.ts` does not inject it). */
+export const SERVER_VERSION = '0.8.1';
+
+export interface McpServerOptions {
+  /** Absolute workspace root — becomes every tool's `ctx.directory`. */
+  readonly root: string;
+  /** Default true: mutating tools are withheld from the registry entirely. */
+  readonly readOnly: boolean;
+  /** Injection point for tests; defaults to the plugin's own tool map. */
+  readonly registry?: Record<string, ToolDefinition>;
+}
+
+export interface BuiltMcpServer {
+  readonly server: Server;
+  /** Tool names in `tools/list`, in registry order. */
+  readonly registered: readonly string[];
+  /** Mutating tool names withheld in read-only mode (stderr diagnostics). */
+  readonly skipped: readonly string[];
+}
+
+export interface ToolPlan {
+  readonly registered: ReadonlyArray<readonly [string, ToolDefinition]>;
+  readonly registeredNames: readonly string[];
+  readonly skipped: readonly string[];
+}
+
+/**
+ * Mode-dependent tool selection, without constructing a server — used by
+ * `buildMcpServer` and by the `--list-tools` debug mode.
+ */
+export function planTools(options: {
+  readOnly: boolean;
+  registry?: Record<string, ToolDefinition>;
+}): ToolPlan {
+  const registry = options.registry ?? buildToolMap(legacyToolsEnabled());
+  const { registered, skipped } = selectTools(registry, { readOnly: options.readOnly });
+  return { registered, registeredNames: registered.map(([name]) => name), skipped };
+}
+
+export function buildMcpServer(options: McpServerOptions): BuiltMcpServer {
+  const { registered, registeredNames, skipped } = planTools(options);
+
+  const byName = new Map<string, ToolDefinition>(registered);
+  const listedTools: Tool[] = registered.map(([name, definition]) => ({
+    name,
+    description: definition.description,
+    inputSchema: toInputSchema(definition) as Tool['inputSchema'],
+  }));
+
+  const server = new Server(
+    { name: SERVER_NAME, version: SERVER_VERSION },
+    { capabilities: { tools: {} } },
+  );
+
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: listedTools }));
+
+  server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
+    const name = request.params.name;
+    const definition = byName.get(name);
+    if (definition === undefined) {
+      // Also reached in read-only mode for a mutating tool: it is not registered.
+      throw new McpError(ErrorCode.InvalidParams, `Unknown tool: ${name}`);
+    }
+
+    let input: Parameters<typeof definition.execute>[0];
+    try {
+      input = parseToolInput(definition, request.params.arguments);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      throw new McpError(ErrorCode.InvalidParams, `Invalid arguments for ${name}: ${message}`);
+    }
+
+    const result = await definition.execute(input, makeToolContext(options.root, extra.signal));
+    return toCallToolResult(result) as CallToolResult;
+  });
+
+  return {
+    server,
+    registered: registered.map(([name]) => name),
+    skipped,
+  };
+}
+
+/** `--list-tools` output: name, access class and the mode-dependent note. */
+export function formatToolListing(
+  names: readonly string[],
+  skipped: readonly string[],
+  readOnly: boolean,
+): string {
+  const mode = readOnly ? 'read-only' : 'allow-write';
+  const width = Math.max(...names.map((name) => name.length), 4);
+  const lines = [
+    `${SERVER_NAME} ${SERVER_VERSION} — tools (${mode}, ${names.length} registered, ${skipped.length} withheld)`,
+  ];
+
+  for (const name of names) {
+    lines.push(`  ${name.padEnd(width)}  ${toolAccess(name) ?? 'unclassified'}`);
+  }
+  if (skipped.length > 0) {
+    lines.push('', `Withheld in read-only mode (need --allow-write): ${skipped.join(', ')}`);
+  }
+  if (names.length === 0) lines.push('  (no tools)');
+  return lines.join('\n') + '\n';
+}

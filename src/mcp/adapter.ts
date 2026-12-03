@@ -1,0 +1,247 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2025-2026 Four Bytes
+
+/**
+ * `ToolDefinition` → MCP adapter (four-bytes/four-opencode-plugins#95).
+ *
+ * The schema, result and context mappings are NOT re-implemented here: they are
+ * the same three functions the V2 plugin already uses, imported from
+ * `src/lib/v2-adapter.ts`. MCP is their third consumer.
+ *
+ * Why in-repo: Zod 4 stores `.describe()` text in a module-level WeakMap keyed
+ * by schema identity (SPIKE-s2, measured: 12/12 descriptions lost from an
+ * out-of-tree adapter with its own zod copy). This file therefore has to share
+ * the tool modules' `@opencode-ai/plugin` instance.
+ */
+
+import { tool } from '@opencode-ai/plugin';
+import type { ToolContext, ToolDefinition, ToolResult } from '@opencode-ai/plugin';
+import { toJsonSchema, v1ToolContext } from '../lib/v2-adapter';
+import type { V2ExecuteContext } from '../lib/v2-adapter';
+
+// ────────────────────────────────────────────────────────────────
+// Schema + result + context
+// ────────────────────────────────────────────────────────────────
+
+/**
+ * MCP `inputSchema` for one tool: the V2 JSON Schema, unchanged.
+ *
+ * `toJsonSchema` (`src/lib/v2-adapter.ts:59`) already uses
+ * `toJSONSchema(schema, { io: 'input' })`, which keeps optional/defaulted fields
+ * out of `required` — exactly what MCP clients need — and drops the `$schema`
+ * dialect marker.
+ */
+export function toInputSchema(definition: ToolDefinition): Record<string, unknown> {
+  return toJsonSchema(definition);
+}
+
+/**
+ * Re-parses a call's arguments through the tool's original Zod object, so
+ * defaults and coercion behave exactly as in opencode (same approach as
+ * `toV2Registration` in `src/lib/v2-adapter.ts:129`). Throws a `ZodError` on
+ * invalid input; the caller maps that to a JSON-RPC `-32602`.
+ */
+export function parseToolInput(
+  definition: ToolDefinition,
+  rawArguments: unknown,
+): Parameters<typeof definition.execute>[0] {
+  const schema = tool.schema.object(definition.args);
+  return schema.parse(rawArguments ?? {}) as Parameters<typeof definition.execute>[0];
+}
+
+/** A single MCP text content block. */
+export interface McpTextContent {
+  type: 'text';
+  text: string;
+}
+
+/** The MCP `tools/call` result shape this adapter emits. */
+export interface McpCallToolResult {
+  content: McpTextContent[];
+}
+
+/**
+ * Maps a `Tool.Result` to MCP content blocks.
+ *
+ * `ToolResult = string | { title?, output, metadata?, attachments? }`; MCP gets
+ * the text only. Documented loss (all three branches are unreachable today —
+ * 31/31 registered tools return a plain string):
+ *
+ * - `title`      — MCP 2025-06-18 has `title` on *tools*, not on call results.
+ * - `metadata`   — would need a declared `outputSchema`/`structuredContent`,
+ *                  which is never shown to the model as text.
+ * - `attachments`— a `file://` URL is useless to a remote client; base64 image
+ *                  blocks would need a second mapping for a dead branch.
+ *
+ * Dropping is deliberate and visible in exactly one place, so a future tool that
+ * starts returning attachments cannot silently lose them unnoticed.
+ */
+export function toCallToolResult(result: ToolResult): McpCallToolResult {
+  const text = typeof result === 'string' ? result : result.output;
+  return { content: [{ type: 'text', text }] };
+}
+
+/**
+ * Builds the `ctx` the 31 tools expect. There is no `ctx.directory` over MCP
+ * (SPIKE-s2 §4.3: 27 of 31 tools have no `directory` argument at all), so the
+ * server's `--root` is the only source — `v1ToolContext`
+ * (`src/lib/v2-adapter.ts:106`) is reused as-is with a synthetic V2 context.
+ */
+export function makeToolContext(root: string, signal?: AbortSignal): ToolContext {
+  const context: V2ExecuteContext = {
+    sessionID: 'mcp',
+    messageID: 'mcp',
+    agent: 'mcp',
+    signal: signal ?? new AbortController().signal,
+  };
+  return v1ToolContext(root, context);
+}
+
+// ────────────────────────────────────────────────────────────────
+// Access classification (security-relevant)
+// ────────────────────────────────────────────────────────────────
+
+export type ToolAccess = 'read-only' | 'mutating';
+
+/**
+ * Tools that can change a remote, the working tree or a repository setting.
+ * Decided from the implementation, not the name: each entry reaches a
+ * POST/PATCH/PUT/DELETE request, a `gh` write subcommand or a branch deletion.
+ */
+const MUTATING_TOOLS = [
+  // forge_* dispatchers → gh/forgejo/gitlab write helpers
+  'forge_issue_close', // gh issue close / PATCH state=closed
+  'forge_issue_create', // POST /repos/{repo}/issues
+  'forge_issue_comment_create', // POST /issues/{n}/comments
+  'forge_pr_create', // gh pr create / POST /pulls
+  'forge_pr_merge', // gh pr merge / POST /pulls/{n}/merge
+  'forge_pr_close', // gh pr close / PATCH state=closed
+  'forge_label_create', // POST /labels (and one PUT when it already exists)
+  'forge_label_apply', // POST/PUT /issues/{n}/labels
+  'forge_label_remove', // DELETE/PUT /issues/{n}/labels
+  'forge_reaction_add', // POST /reactions
+  // provider-specific, always on
+  'gh_branch_cleanup', // DELETE of merged remote branches when dry_run=false
+  'gh_pr_comment', // gh api --method POST /issues/{pr}/comments
+  'gh_issue_edit', // gh issue edit (title/body/labels/assignees)
+  'forgejo_repo_create', // POST /user/repos | /orgs/{org}/repos
+  'forgejo_repo_archive', // PATCH archived
+  'gitlab_mr_comment', // POST merge request notes
+  // legacy profile (FOUR_GIT_LEGACY_TOOLS=1)
+  'gh_issue_close',
+  'gh_issue_create',
+  'gh_pr_create',
+  'gh_pr_merge',
+  'gh_pr_close',
+  'gitlab_mr_create',
+  'forgejo_issue_close',
+  'forgejo_issue_create',
+  'forgejo_issue_comment',
+  'forgejo_pr_create',
+  'forgejo_pr_merge',
+  'forgejo_pr_close',
+] as const;
+
+/**
+ * Tools that only read: `git` plumbing (`status`, `diff`, `log`, analysis) and
+ * `gh`/Forgejo/GitLab GET paths (issue/PR/release/label/reaction listings,
+ * review parsing). Listed explicitly so a new tool cannot become read-only by
+ * omission — `selectTools` throws when a registered name is missing here.
+ */
+const READ_ONLY_TOOLS = [
+  'git_diff',
+  'git_status',
+  'git_log_structured',
+  'git_analyze',
+  'issue_list',
+  'forge_issue_get',
+  'forge_issue_comment_list',
+  'forge_pr_status',
+  'forge_pr_comments',
+  'forge_pr_review',
+  'forge_label_list',
+  'forge_reaction_list',
+  'gh_bot_review',
+  'gh_release_info',
+  'forgejo_repo_list',
+  // legacy profile (FOUR_GIT_LEGACY_TOOLS=1)
+  'gh_issue_list',
+  'gh_issue_view',
+  'gh_pr_status',
+  'gh_pr_comments',
+  'gh_pr_review',
+  'gitlab_mr_status',
+  'gitlab_issue_list',
+  'forgejo_issue_list',
+  'forgejo_issue_view',
+  'forgejo_issue_comments',
+  'forgejo_pr_status',
+  'forgejo_pr_comments',
+] as const;
+
+/** Classified names → access. Built once; duplicates are a programming error. */
+const ACCESS = new Map<string, ToolAccess>();
+for (const name of READ_ONLY_TOOLS) ACCESS.set(name, 'read-only');
+for (const name of MUTATING_TOOLS) {
+  if (ACCESS.has(name)) throw new Error(`MCP tool classification lists ${name} twice.`);
+  ACCESS.set(name, 'mutating');
+}
+
+/** Startup error for a malformed configuration — the CLI turns it into exit 2. */
+export class McpConfigError extends Error {
+  override readonly name = 'McpConfigError';
+}
+
+/** Access class of one registered tool name, or `undefined` when unclassified. */
+export function toolAccess(name: string): ToolAccess | undefined {
+  return ACCESS.get(name);
+}
+
+export interface SelectedTools {
+  /** `[name, definition]` pairs to register, order preserved from the registry. */
+  readonly registered: ReadonlyArray<readonly [string, ToolDefinition]>;
+  /** Mutating names withheld in read-only mode — stderr diagnostics only. */
+  readonly skipped: readonly string[];
+}
+
+/**
+ * Filters the registry for the requested mode.
+ *
+ * Read-only mode removes mutating tools from the registry entirely, so they are
+ * absent from `tools/list` rather than rejected at call time (SPIKE-s2 §4.4:
+ * an MCP write bypasses Claude's `Edit`/`Write` deny rules, so a hidden tool
+ * that is still callable is not a boundary).
+ *
+ * A registered name without a classification is a startup error: a new tool must
+ * be classified by hand, never defaulted into read-only mode.
+ */
+export function selectTools(
+  registry: Record<string, ToolDefinition>,
+  options: { readOnly: boolean },
+): SelectedTools {
+  const registered: Array<readonly [string, ToolDefinition]> = [];
+  const skipped: string[] = [];
+  const unclassified: string[] = [];
+
+  for (const [name, definition] of Object.entries(registry)) {
+    const access = toolAccess(name);
+    if (access === undefined) {
+      unclassified.push(name);
+      continue;
+    }
+    if (options.readOnly && access === 'mutating') {
+      skipped.push(name);
+      continue;
+    }
+    registered.push([name, definition] as const);
+  }
+
+  if (unclassified.length > 0) {
+    throw new McpConfigError(
+      `MCP tool classification is incomplete — classify every tool in src/mcp/adapter.ts ` +
+        `(read-only or mutating) before serving it:\n  ${unclassified.join('\n  ')}`,
+    );
+  }
+
+  return { registered, skipped };
+}
