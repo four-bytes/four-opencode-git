@@ -27,18 +27,22 @@ their Zod → JSON-Schema conversion must share one `zod` instance, otherwise ev
 
 | Flag | Meaning |
 |---|---|
-| `--root <dir>` | **Mandatory.** Every tool's working directory. Missing / not a directory → exit 2 on stderr. |
+| `--root <dir>` | **Mandatory.** Every tool's default working directory. Missing / not a directory → exit 2 on stderr. |
 | `--read-only` | Default. Mutating tools are **not registered**, so they never appear in `tools/list`. |
 | `--allow-write` | Registers the mutating tools (issue/PR/label/reaction writes, repo archive, branch delete). |
 | `--list-tools` | Prints the tool list for the current mode and exits 0. |
 | `--help` | Usage, exit 0. |
+
+`--root` is a **default, not a sandbox**: `git_diff`, `git_status`,
+`git_log_structured` and `git_analyze` accept a per-call `directory` argument that
+overrides it — existing plugin behaviour, intentionally preserved here.
 
 stdout carries JSON-RPC only; diagnostics go to stderr. `FOUR_GIT_LEGACY_TOOLS=1`
 also applies to the MCP entry (legacy profile: 55 tools instead of 31).
 `Tool.Result` is mapped to a single text block — `title`, `metadata` and
 `attachments` are dropped (no MCP channel for them on a call result).
 
-## Tools (32 default · 54 with legacy profile)
+## Tools (31 default · 55 with legacy profile)
 
 > **Legacy provider tools:** the provider-specific `gh_*`, `gitlab_*` and `forgejo_*` tools that
 > **duplicate** `forge_*` / `issue_list` (issue + PR create/list/view/close/comments/review/merge,
@@ -46,8 +50,8 @@ also applies to the MCP entry (legacy profile: 55 tools instead of 31).
 > opencode). Use the forge-agnostic `forge_*` tools instead — they detect GitHub/GitLab/Forgejo from
 > the origin remote. `git_*`, `issue_list`, every `forge_*` tool and the provider-only tools with no
 > `forge_*` equivalent (`gh_bot_review`, `gh_branch_cleanup`, `gh_release_info`, `gh_pr_comment`,
-> `gh_pr_close`, `gh_issue_edit`, `forgejo_repo_list`, `forgejo_repo_create`, `forgejo_repo_archive`,
-> `forgejo_pr_close`, `gitlab_mr_comment`) are always on.
+> `gh_issue_edit`, `forgejo_repo_list`, `forgejo_repo_create`, `forgejo_repo_archive`,
+> `gitlab_mr_comment`) are always on.
 
 
 ### Git core (3)
@@ -97,7 +101,7 @@ the `remote` line is omitted. Detached HEAD reports the 7-char short OID. Pass
   use it when a repo's issues live somewhere other than its forge. An unrecognised host
   returns `No issue backend for <host>.` as a plain string, not an error.
 
-### Forge-agnostic tools (16)
+### Forge-agnostic tools (17)
 
 Every `forge_*` tool detects GitHub, GitLab or Forgejo from `git remote get-url origin`;
 an optional `backend` overrides detection and `repo` overrides the detection target. Where a
@@ -119,6 +123,8 @@ backend is missing, the tool says so in one line instead of guessing.
   `forge_pr_comments`); GitLab → not supported yet
 - `forge_pr_merge` — merge (default: squash + delete branch); refuses closed/conflicted PRs,
   blocked merges and open human threads — bot findings never block
+- `forge_pr_close` — close a PR without merging, with an optional comment; GitLab → not
+  supported yet
 - `forge_label_list` — labels normalized to `name  #color  description`
 - `forge_label_create` — create a label (`color` is six hex digits without `#`)
 - `forge_label_apply` — add labels to an issue/PR; label names are validated first
