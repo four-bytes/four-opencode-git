@@ -39,13 +39,13 @@ overrides it — existing plugin behaviour, intentionally preserved here.
 
 stdout carries JSON-RPC only in server mode; `--help` and `--list-tools` print their
 text to stdout and exit. Diagnostics go to stderr. `FOUR_GIT_LEGACY_TOOLS=1`
-also applies to the MCP entry (legacy profile: 55 tools instead of 31). Both counts
+also applies to the MCP entry (legacy profile: 58 tools instead of 34). Both counts
 are registry totals: read-only mode — the default — registers only the non-mutating
-ones (15 of 31, 27 of 55 with the legacy profile).
+ones (16 of 34, 28 of 58 with the legacy profile).
 `Tool.Result` is mapped to a single text block — `title`, `metadata` and
 `attachments` are dropped (no MCP channel for them on a call result).
 
-## Tools (31 default · 55 with legacy profile)
+## Tools (34 default · 58 with legacy profile)
 
 > **Legacy provider tools:** the provider-specific `gh_*`, `gitlab_*` and `forgejo_*` tools that
 > **duplicate** `forge_*` / `issue_list` (issue + PR create/list/view/close/comments/review/merge,
@@ -104,7 +104,7 @@ the `remote` line is omitted. Detached HEAD reports the 7-char short OID. Pass
   use it when a repo's issues live somewhere other than its forge. An unrecognised host
   returns `No issue backend for <host>.` as a plain string, not an error.
 
-### Forge-agnostic tools (17)
+### Forge-agnostic tools (20)
 
 Every `forge_*` tool detects GitHub, GitLab or Forgejo from `git remote get-url origin`;
 an optional `backend` overrides detection and `repo` overrides the detection target. Where a
@@ -122,6 +122,17 @@ backend is missing, the tool says so in one line instead of guessing.
 - `forge_pr_status` — PR/MR state, mergeability and open human review threads
 - `forge_pr_comments` — conversation, review verdicts and inline comments, one line each;
   marks open human threads
+- `forge_pr_threads` — inline review threads with the thread id needed to resolve them:
+  state (open/resolved/outdated/collapsed), `path:line`, first author, first comment
+  (capped at 300 chars) and the reply target (the first comment id); resolved threads
+  hidden unless `include_resolved` is set. Capped at `first: 100` threads and 100
+  comments per thread with no cursor following, so a very busy PR may omit threads
+- `forge_pr_resolve_thread` — resolve one thread by id (GraphQL `resolveReviewThread`)
+  and report the `isResolved` GitHub returns instead of assuming success
+- `forge_pr_reply_thread` — reply inside a thread (REST
+  `POST /pulls/{pr}/comments/{commentId}/replies`) using the thread's **first**
+  (top-level) comment id — replies to replies are rejected by the API; replying does
+  not resolve the thread
 - `forge_pr_review` — fetch reviews + review comments (Forgejo bundles them into
   `forge_pr_comments`); GitLab → not supported yet
 - `forge_pr_merge` — merge (default: squash + delete branch); refuses closed/conflicted PRs,

@@ -124,11 +124,18 @@ describe('mcp server over an in-memory transport', () => {
 
       expect(names).toContain('git_status');
       expect(names).toContain('git_diff');
-      expect(names.length).toBe(15);
-      expect(conn.built.skipped.length).toBe(16);
+      expect(names).toContain('forge_pr_threads');
+      expect(names.length).toBe(16);
+      expect(conn.built.skipped.length).toBe(18);
 
       // Absent from tools/list, not merely rejected at call time.
-      for (const mutating of ['forge_issue_create', 'gh_pr_comment', 'forge_pr_merge']) {
+      for (const mutating of [
+        'forge_issue_create',
+        'gh_pr_comment',
+        'forge_pr_merge',
+        'forge_pr_resolve_thread',
+        'forge_pr_reply_thread',
+      ]) {
         expect(names).not.toContain(mutating);
       }
 
@@ -210,9 +217,11 @@ describe('mcp server over an in-memory transport', () => {
       const { tools } = await conn.client.listTools();
       const names = tools.map((tool) => tool.name);
 
-      expect(names.length).toBe(31);
+      expect(names.length).toBe(34);
       expect(names).toContain('forge_issue_create');
       expect(names).toContain('gh_pr_comment');
+      expect(names).toContain('forge_pr_resolve_thread');
+      expect(names).toContain('forge_pr_reply_thread');
       expect(conn.built.skipped).toEqual([]);
     } finally {
       await conn.close();
@@ -222,9 +231,15 @@ describe('mcp server over an in-memory transport', () => {
   test('a mutating tool is not callable in read-only mode', async () => {
     const conn = await connect({ root: repo, readOnly: true });
     try {
-      await expect(
-        conn.client.callTool({ name: 'forge_issue_create', arguments: { title: 'x' } }),
-      ).rejects.toThrow(/Unknown tool/);
+      for (const name of [
+        'forge_issue_create',
+        'forge_pr_resolve_thread',
+        'forge_pr_reply_thread',
+      ]) {
+        await expect(
+          conn.client.callTool({ name, arguments: { title: 'x' } }),
+        ).rejects.toThrow(/Unknown tool/);
+      }
     } finally {
       await conn.close();
     }

@@ -65,7 +65,7 @@ export interface McpCallToolResult {
  *
  * `ToolResult = string | { title?, output, metadata?, attachments? }`; MCP gets
  * the text only. Documented loss (all three branches are unreachable today —
- * 31/31 registered tools return a plain string):
+ * 34/34 registered tools return a plain string):
  *
  * - `title`      — MCP 2025-06-18 has `title` on *tools*, not on call results.
  * - `metadata`   — would need a declared `outputSchema`/`structuredContent`,
@@ -82,8 +82,8 @@ export function toCallToolResult(result: ToolResult): McpCallToolResult {
 }
 
 /**
- * Builds the `ctx` the 31 tools expect. There is no `ctx.directory` over MCP
- * (SPIKE-s2 §4.3: 27 of 31 tools have no `directory` argument at all), so the
+ * Builds the `ctx` the 34 tools expect. There is no `ctx.directory` over MCP
+ * (SPIKE-s2 §4.3: 30 of 34 tools have no `directory` argument at all), so the
  * server's `--root` is the only source — `v1ToolContext`
  * (`src/lib/v2-adapter.ts:106`) is reused as-is with a synthetic V2 context.
  */
@@ -116,6 +116,8 @@ const MUTATING_TOOLS = [
   'forge_pr_create', // gh pr create / POST /pulls
   'forge_pr_merge', // gh pr merge / POST /pulls/{n}/merge
   'forge_pr_close', // gh pr close / PATCH state=closed
+  'forge_pr_resolve_thread', // GraphQL resolveReviewThread mutation
+  'forge_pr_reply_thread', // POST /pulls/{pr}/comments/{id}/replies
   'forge_label_create', // POST /labels (and one PUT when it already exists)
   'forge_label_apply', // POST/PUT /issues/{n}/labels
   'forge_label_remove', // DELETE/PUT /issues/{n}/labels
@@ -158,6 +160,7 @@ const READ_ONLY_TOOLS = [
   'forge_issue_comment_list',
   'forge_pr_status',
   'forge_pr_comments',
+  'forge_pr_threads', // GraphQL reviewThreads query only (read)
   'forge_pr_review',
   'forge_label_list',
   'forge_reaction_list',

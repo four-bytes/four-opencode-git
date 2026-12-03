@@ -189,6 +189,258 @@ const REVIEW_THREADS_QUERY = `query($owner: String!, $name: String!, $pr: Int!) 
   }
 }`;
 
+// ────────────────────────────────────────────────────────────────
+// Thread inspection / resolution / reply (four-bytes/four-opencode-git#96)
+// ────────────────────────────────────────────────────────────────
+
+/**
+ * Cap for a thread's first comment body in `forge_pr_threads` output. GraphQL
+ * bodies are unbounded; a resolved-thread list of long bot comments would flood
+ * the model's context for no benefit.
+ */
+export const THREAD_BODY_CAP = 300;
+
+/** One review thread as `forge_pr_threads` documents it. */
+export interface GhReviewThreadView {
+  /** GraphQL node id — the handle `forge_pr_resolve_thread` takes. */
+  id: string;
+  path: string;
+  line: number | null;
+  isResolved: boolean;
+  isOutdated: boolean;
+  isCollapsed: boolean;
+  /** Author of the first comment. */
+  author: string;
+  /** First comment body, truncated to `THREAD_BODY_CAP` characters. */
+  body: string;
+  /**
+   * The only id `forge_pr_reply_thread` accepts: the **first** comment of the
+   * thread (REST `databaseId`). The GitHub replies API rejects a reply to a
+   * reply, so later ids in `commentIds` are wrong targets. `null` when GitHub
+   * returned no numeric id.
+   */
+  replyTargetId: string | null;
+  /**
+   * Every numeric REST comment id (`databaseId`) of the thread, oldest first.
+   * GraphQL node ids are not usable for replies.
+   */
+  commentIds: string[];
+}
+
+/** Thread list query — includes the ids the older summary query omits. */
+export const GH_THREADS_QUERY = `query($owner: String!, $name: String!, $pr: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $pr) {
+      reviewThreads(first: 100) {
+        nodes {
+          id isResolved isOutdated isCollapsed path line
+          comments(first: 100) { nodes { id databaseId author { login } body } }
+        }
+      }
+    }
+  }
+}`;
+
+/** `resolveReviewThread` mutation; the response repeats `isResolved` on purpose. */
+export const GH_RESOLVE_THREAD_MUTATION = `mutation($threadId: ID!) {
+  resolveReviewThread(input: { threadId: $threadId }) {
+    thread { id isResolved }
+  }
+}`;
+
+function capBody(body: string, max = THREAD_BODY_CAP): string {
+  const normalized = body.replace(/\r\n/g, '\n').trim();
+  return normalized.length > max ? `${normalized.slice(0, max - 1)}…` : normalized;
+}
+
+/** Pure: raw GraphQL `reviewThreads.nodes` → the documented thread shape. */
+export function mapGhThreads(rawThreads: unknown): GhReviewThreadView[] {
+  return (Array.isArray(rawThreads) ? rawThreads : []).map((t: any) => {
+    const comments: any[] = Array.isArray(t?.comments?.nodes) ? t.comments.nodes : [];
+    const first = comments[0];
+    const commentIds = comments
+      .map((c: any) => c?.databaseId)
+      .filter((id: unknown): id is number => typeof id === 'number')
+      .map((id: number) => String(id));
+    return {
+      id: typeof t?.id === 'string' ? t.id : '',
+      path: typeof t?.path === 'string' ? t.path : '',
+      line: typeof t?.line === 'number' ? t.line : null,
+      isResolved: t?.isResolved === true,
+      isOutdated: t?.isOutdated === true,
+      isCollapsed: t?.isCollapsed === true,
+      author: typeof first?.author?.login === 'string' ? first.author.login : 'unknown',
+      body: capBody(typeof first?.body === 'string' ? first.body : ''),
+      replyTargetId: commentIds[0] ?? null,
+      commentIds,
+    };
+  });
+}
+
+/**
+ * Parses a `gh api graphql` body. GraphQL reports application errors inside a
+ * 200 response, so an `errors[]` payload is an error — never a silent success.
+ */
+export function parseGraphqlData(raw: string): any {
+  let parsed: any;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error('gh api graphql returned unparseable JSON');
+  }
+
+  const errors = parsed?.errors;
+  if (Array.isArray(errors) && errors.length > 0) {
+    const messages = errors.map((e: any) =>
+      typeof e?.message === 'string' ? e.message : JSON.stringify(e)
+    );
+    throw new Error(`GraphQL error: ${messages.join('; ')}`);
+  }
+  if (parsed?.data == null) throw new Error('GraphQL response carried no data');
+  return parsed.data;
+}
+
+async function runGraphql(args: string[], cwd: string): Promise<any> {
+  try {
+    return parseGraphqlData(await runGh(['api', 'graphql', ...args], cwd));
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new Error(`gh api graphql failed: ${msg}`, { cause: err });
+  }
+}
+
+function splitRepo(repo: string): [string, string] {
+  const [owner, name] = repo.split('/');
+  if (!owner || !name) {
+    throw new Error(`Invalid repo format: "${repo}". Expected "owner/repo".`);
+  }
+  return [owner, name];
+}
+
+/**
+ * List review threads of a PR. `includeResolved: false` filters resolved ones
+ * out after mapping, so the caller still sees how many were hidden.
+ */
+export async function listGhReviewThreads(
+  repo: string,
+  pr: number,
+  includeResolved: boolean,
+  cwd: string
+): Promise<{ threads: GhReviewThreadView[]; hiddenResolved: number }> {
+  const [owner, name] = splitRepo(repo);
+
+  const data = await runGraphql(
+    ['-F', `owner=${owner}`, '-F', `name=${name}`, '-F', `pr=${pr}`, '-f', `query=${GH_THREADS_QUERY}`],
+    cwd
+  );
+
+  const nodes = data?.repository?.pullRequest?.reviewThreads?.nodes;
+  if (!Array.isArray(nodes)) throw new Error('GraphQL response carried no reviewThreads nodes');
+
+  const all = mapGhThreads(nodes);
+  const threads = includeResolved ? all : all.filter((t) => !t.isResolved);
+  return { threads, hiddenResolved: all.length - threads.length };
+}
+
+/** One line per thread; the id is printed so it can be passed to the resolver. */
+export function formatGhThreads(
+  pr: number,
+  threads: GhReviewThreadView[],
+  hiddenResolved: number
+): string {
+  const header =
+    hiddenResolved > 0
+      ? `GH PR #${pr} — ${threads.length} open review thread(s) (${hiddenResolved} resolved hidden; include_resolved=true to show)`
+      : `GH PR #${pr} — ${threads.length} review thread(s)`;
+
+  if (threads.length === 0) return `${header}\n${hiddenResolved > 0 ? '' : '  none'}`.trimEnd();
+
+  const lines = threads.map((t) => {
+    const where = t.line != null ? `${t.path}:${t.line}` : t.path || '(no path)';
+    const flags = [
+      t.isResolved ? 'resolved' : 'open',
+      ...(t.isOutdated ? ['outdated'] : []),
+      ...(t.isCollapsed ? ['collapsed'] : []),
+    ].join(', ');
+    const body = t.body ? `: ${t.body.split('\n')[0]}` : '';
+    const ids =
+      t.replyTargetId != null
+        ? `; reply target ${t.replyTargetId} (first)${t.commentIds.length > 1 ? `; all ids ${t.commentIds.join(', ')}` : ''}`
+        : '';
+    return `  ${t.id} [${flags}] ${where} @${t.author}${body} (${t.commentIds.length} comment(s)${ids})`;
+  });
+
+  return [header, ...lines].join('\n');
+}
+
+export interface GhResolvedThread {
+  threadId: string;
+  isResolved: boolean;
+}
+
+/** Resolve one review thread and return the state GitHub reports afterwards. */
+export async function resolveGhReviewThread(
+  threadId: string,
+  cwd: string
+): Promise<GhResolvedThread> {
+  if (!threadId.trim()) throw new Error('threadId is required');
+
+  const data = await runGraphql(
+    ['-F', `threadId=${threadId}`, '-f', `query=${GH_RESOLVE_THREAD_MUTATION}`],
+    cwd
+  );
+
+  const thread = data?.resolveReviewThread?.thread;
+  if (!thread || typeof thread.isResolved !== 'boolean') {
+    throw new Error('GraphQL response did not report isResolved for the thread');
+  }
+  return {
+    threadId: typeof thread.id === 'string' ? thread.id : threadId,
+    isResolved: thread.isResolved,
+  };
+}
+
+export interface GhThreadReply {
+  commentId: string;
+  url: string;
+}
+
+/** Reply inside a review thread via REST (`POST /pulls/{pr}/comments/{id}/replies`). */
+export async function replyToGhReviewThread(
+  repo: string,
+  pr: number,
+  commentId: string | number,
+  body: string,
+  cwd: string
+): Promise<GhThreadReply> {
+  if (!body.trim()) throw new Error('body is required');
+
+  const out = await runGh(
+    [
+      'api',
+      '--method',
+      'POST',
+      `repos/${repo}/pulls/${pr}/comments/${commentId}/replies`,
+      '-f',
+      `body=${body}`,
+    ],
+    cwd
+  );
+
+  let parsed: any;
+  try {
+    parsed = JSON.parse(out);
+  } catch {
+    throw new Error('gh api did not return the created reply as JSON');
+  }
+  if (parsed?.id == null) throw new Error('gh api did not return the created reply id');
+
+  return {
+    commentId: String(parsed.id),
+    url: typeof parsed.html_url === 'string' ? parsed.html_url : '',
+  };
+}
+
 /** Fetch reviews (REST) and review threads (GraphQL). `null` when either fetch fails. */
 export async function fetchGhReviewSummary(
   repo: string,
