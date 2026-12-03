@@ -42,6 +42,9 @@ import { forgeIssueCommentCreateTool } from './tools/forge-issue-comment-create'
 import { forgePrCreateTool } from './tools/forge-pr-create';
 import { forgePrStatusTool } from './tools/forge-pr-status';
 import { forgePrCommentsTool } from './tools/forge-pr-comments';
+import { forgePrThreadsTool } from './tools/forge-pr-threads';
+import { forgePrResolveThreadTool } from './tools/forge-pr-resolve-thread';
+import { forgePrReplyThreadTool } from './tools/forge-pr-reply-thread';
 import { forgePrReviewTool } from './tools/forge-pr-review';
 import { forgePrMergeTool } from './tools/forge-pr-merge';
 import { forgePrCloseTool } from './tools/forge-pr-close';
@@ -94,6 +97,9 @@ export function buildToolMap(legacyEnabled: boolean): Record<string, ToolDefinit
     forge_pr_create: forgePrCreateTool,
     forge_pr_status: forgePrStatusTool,
     forge_pr_comments: forgePrCommentsTool,
+    forge_pr_threads: forgePrThreadsTool,
+    forge_pr_resolve_thread: forgePrResolveThreadTool,
+    forge_pr_reply_thread: forgePrReplyThreadTool,
     forge_pr_review: forgePrReviewTool,
     forge_pr_merge: forgePrMergeTool,
     forge_pr_close: forgePrCloseTool,

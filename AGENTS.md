@@ -7,7 +7,7 @@
 - Build: `bun run build` → `dist/four-opencode-git.js`
 - Test: `bun test`
 
-## Tool Stack (31 default · 55 with the legacy profile)
+## Tool Stack (34 default · 58 with the legacy profile)
 **`forge_*` replaces the DUPLICATE provider-specific tools** — only `gh_*`/`gitlab_*`/`forgejo_*` tools that duplicate `forge_*`/`issue_list` are registered with `FOUR_GIT_LEGACY_TOOLS=1` (default off). Provider-only tools with no `forge_*` equivalent (`gh_bot_review`, `gh_branch_cleanup`, `gh_release_info`, `gh_pr_comment`, `gh_pr_close`, `gh_issue_edit`, `forgejo_repo_list`, `forgejo_repo_create`, `forgejo_repo_archive`, `forgejo_pr_close`, `gitlab_mr_comment`) stay always on.
 ### git_analyze — Unified Analysis Dispatcher
 Collapses 7 metrics into 1 tool schema. Pass `metric` arg to route:
@@ -66,7 +66,7 @@ returns `No issue backend for <host>.` as a plain string.
 - `forgejo_repo_archive` — set/clear `archived` on `owner/repo` (default: origin repo)
 
 ## Architecture
-- Entry: `src/four-opencode-git.ts` — registers all 31 tools (55 with `FOUR_GIT_LEGACY_TOOLS=1`)
+- Entry: `src/four-opencode-git.ts` — registers all 34 tools (58 with `FOUR_GIT_LEGACY_TOOLS=1`)
 - Tools: `src/tools/` — one file per tool; analysis tools export execute fns used by git_analyze dispatcher
 - Lib: `src/lib/` — git-utils.ts, gh-utils.ts, gh-reviews.ts, gitlab-utils.ts, forgejo-utils.ts, forge-hosts.ts, forgejo-reviews.ts, secrets.ts, plugin-log.ts, debug-logger.ts, diff-parse.ts
 - Tests: `tests/` — bun-native
