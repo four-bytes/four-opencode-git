@@ -1,5 +1,10 @@
 # HISTORY — four-opencode-git
 
+## 0.8.2 — Apache-2.0 LICENSE file (#115)
+- Added the missing stock Apache-2.0 `LICENSE` (identical text to the other `four-*` repos).
+- README `## License` now links the file instead of only naming the license.
+- No source change, no rebuild.
+
 ## 0.8.1 — shared JSONL logger (#86)
 - `src/lib/debug-logger.ts` is now a thin alias to `createJsonlLogger` from `@four-bytes/opencode-plugin-lib`.
 - Removed the orphaned duplicate `src/debug-logger.ts`.

@@ -365,4 +365,4 @@ is used as the working directory, never `process.cwd()`.
 
 ## License
 
-Apache-2.0
+Apache-2.0 — see [LICENSE](LICENSE)
