@@ -76,8 +76,71 @@ export async function drainInFlight(
  */
 export const STDOUT_FLUSH_MS = 1000;
 
+/** What `process.stdout.write('', cb)` returned; `undefined` if it threw. */
+export type SentinelWriteResult = boolean | undefined;
+
+export type StdoutFlushOutcome = 'flushed' | 'timeout' | 'write-error';
+
+export interface StdoutFlushResult {
+  readonly outcome: StdoutFlushOutcome;
+  /** Set when `outcome` is `'write-error'`: the argument of the write callback. */
+  readonly error?: unknown;
+}
+
+/** The bit of the stdout stream the flush needs (injectable for tests). */
+export interface StdoutStream {
+  write(chunk: string, callback: (error?: Error | null) => void): boolean;
+  on(event: 'drain', listener: () => void): unknown;
+  off(event: 'drain', listener: () => void): unknown;
+}
+
 /**
- * Waits until every response already handed to stdout has left the process.
+ * A started flush: the wait itself plus the sentinel's return value.
+ *
+ * The write result is available synchronously on purpose — the drain decision
+ * ({@link needsDrainWatchdog}) has to be taken *while* the flush is pending.
+ */
+export interface StdoutFlush {
+  readonly result: Promise<StdoutFlushResult>;
+  /** What the sentinel write returned (see {@link needsDrainWatchdog}). */
+  readonly writeResult: SentinelWriteResult;
+}
+
+/**
+ * Whether the shutdown has to bound the wait with the drain watchdog (#114).
+ *
+ * `writeResult` is what the sentinel `process.stdout.write('', cb)` returned:
+ * - `false`: the pipe reported backpressure, so the callback has not fired yet
+ *   and a `'drain'` event is still owed — the drain is genuinely pending and a
+ *   bound must be enforced.
+ * - `true`: the sentinel was accepted and its callback is what ends the flush.
+ *   Arming a watchdog here is what turned an unrelated live handle (a lingering
+ *   socket, a cached child) into a *false* `stdout not drained` report and exit
+ *   1 for a run that lost nothing — worse than no report at all.
+ * - `undefined`: no sentinel result (the write threw); nothing to bound.
+ */
+export function needsDrainWatchdog(writeResult: SentinelWriteResult): boolean {
+  return writeResult === false;
+}
+
+/** A timer that must be cancelled once it is no longer needed. */
+export interface Watchdog {
+  cancel(): void;
+}
+
+/** Arms a bounded timer; injectable so the arming stays unit-testable. */
+export type WatchdogArmer = (onBound: () => void, ms: number) => Watchdog;
+
+/** Unref'd, so the watchdog itself can never keep the loop alive. */
+const armUnrefTimer: WatchdogArmer = (onBound, ms) => {
+  const timer = setTimeout(onBound, ms);
+  timer.unref();
+  return { cancel: () => clearTimeout(timer) };
+};
+
+/**
+ * Starts waiting until every response already handed to stdout has left the
+ * process.
  *
  * Why a write callback instead of event-loop ticks (#114): a `tools/call`
  * response is sent one promise link after its handler resolves
@@ -92,33 +155,78 @@ export const STDOUT_FLUSH_MS = 1000;
  * while most of a 1 MB response is still buffered and `writableLength`/
  * `writableNeedDrain` already report zero. The caller therefore never
  * `process.exit()`s on the success path — it sets `process.exitCode` and lets
- * the loop end once the buffer is empty (see {@link main}). This function
- * returns `'timeout'` when the bound expires with the stream still blocked, so
- * a stuck reader is reported as a truncated run instead of a silent success.
+ * the loop end once the buffer is empty (see {@link main}). The result is
+ * `'timeout'` when the bound expires with the stream still blocked, so a stuck
+ * reader is reported as a truncated run instead of a silent success — the bound
+ * also covers a callback that never fires, whatever the write returned.
+ *
+ * A failed write is not a clean flush: the callback's error argument is the
+ * only signal that the responses never left the process, so it is reported as
+ * `'write-error'` instead of being dropped on the floor (#114).
  */
-export async function flushResponses(
+export function flushResponses(
   boundMs = STDOUT_FLUSH_MS,
-): Promise<'flushed' | 'timeout'> {
+  stream: StdoutStream = process.stdout,
+): StdoutFlush {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let onDrain: (() => void) | undefined;
+  let settled = false;
+  let writeResult: SentinelWriteResult = undefined;
 
+  const result = new Promise<StdoutFlushResult>((resolve) => {
+    const finish = (outcome: StdoutFlushOutcome, error?: unknown): void => {
+      if (settled) return;
+      settled = true;
+      if (timer !== undefined) clearTimeout(timer);
+      if (onDrain !== undefined) stream.off('drain', onDrain);
+      resolve(error === undefined ? { outcome } : { outcome, error });
+    };
+
+    timer = setTimeout(() => finish('timeout'), boundMs);
+
+    // Empty write: no bytes on the protocol channel, but ordered after every
+    // response already queued, so its callback waits for them.
+    writeResult = stream.write('', (error) => {
+      if (error !== null && error !== undefined) finish('write-error', error);
+      else finish('flushed');
+    });
+
+    if (writeResult === false) {
+      onDrain = () => finish('flushed');
+      stream.on('drain', onDrain);
+    }
+  });
+
+  return { result, writeResult };
+}
+
+/**
+ * Awaits a started flush with the watchdog armed **only while a drain is
+ * actually pending**, and cancels it as soon as the flush settles (#114).
+ *
+ * The callbacks keep the process policy (stderr line, exit code) out of the
+ * flush: `onBound` runs if the drain outlives `boundMs`, `arm` is injectable so
+ * a test can assert that a clean write arms nothing at all.
+ */
+export async function awaitFlush(options: {
+  readonly flush: StdoutFlush;
+  readonly onBound: () => void;
+  readonly arm?: WatchdogArmer;
+  readonly boundMs?: number;
+}): Promise<StdoutFlushResult> {
+  const { flush, onBound, boundMs = STDOUT_FLUSH_MS } = options;
+  const arm = options.arm ?? armUnrefTimer;
+  const watchdog = needsDrainWatchdog(flush.writeResult) ? arm(onBound, boundMs) : undefined;
   try {
-    const flushed = new Promise<'flushed'>((resolve) => {
-      // Empty write: no bytes on the protocol channel, but ordered after every
-      // response already queued, so its callback waits for them.
-      if (!process.stdout.write('', () => resolve('flushed'))) {
-        onDrain = () => resolve('flushed');
-        process.stdout.once('drain', onDrain);
-      }
-    });
-    const bound = new Promise<'timeout'>((resolve) => {
-      timer = setTimeout(() => resolve('timeout'), boundMs);
-    });
-    return await Promise.race([flushed, bound]);
+    return await flush.result;
   } finally {
-    if (timer !== undefined) clearTimeout(timer);
-    if (onDrain !== undefined) process.stdout.off('drain', onDrain);
+    watchdog?.cancel();
   }
+}
+
+/** One stderr-safe line for an unknown write error. */
+function describeError(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 /**
@@ -196,7 +304,19 @@ export async function main(argv: string[], io: CliIO = defaultIO): Promise<numbe
       await built.server.close().catch(() => undefined);
       // Flush *after* the close: the response of the last handler is sent one
       // promise link later, and only then is it queued on stdout (#114).
-      const flushed = await flushResponses();
+      // The watchdog is armed only while a drain is pending and cancelled the
+      // moment the flush settles (#114): a timer that outlives the drain turns
+      // every unrelated live handle into a false truncation report.
+      const flushed = await awaitFlush({
+        flush: flushResponses(),
+        onBound: () => {
+          io.stderr(
+            `four-opencode-git-mcp: stdout not drained ${STDOUT_FLUSH_MS} ms after shutdown; ` +
+              'responses may be truncated, exiting 1\n',
+          );
+          process.exit(1);
+        },
+      });
       // A truncated run must not look successful, and the code alone is not a
       // diagnostic: say that the grace bound expired and how much was running.
       if (outcome === 'timeout') {
@@ -205,7 +325,16 @@ export async function main(argv: string[], io: CliIO = defaultIO): Promise<numbe
             `${pending} call(s) still in flight; exiting 1\n`,
         );
       }
-      if (flushed === 'timeout') {
+      if (flushed.outcome === 'write-error') {
+        // A failed write means the responses are gone, not flushed: reporting
+        // success here would hide the loss behind exit 0 (#114).
+        io.stderr(
+          `four-opencode-git-mcp: stdout write failed (${describeError(flushed.error)}); ` +
+            'responses may be truncated, exiting 1\n',
+        );
+        process.exit(1);
+      }
+      if (flushed.outcome === 'timeout') {
         io.stderr(
           `four-opencode-git-mcp: stdout still blocked after ${STDOUT_FLUSH_MS} ms; ` +
             'responses may be truncated, exiting 1\n',
@@ -218,16 +347,6 @@ export async function main(argv: string[], io: CliIO = defaultIO): Promise<numbe
       // Setting the code and letting the loop run empty is the only wait that
       // is ordered behind the actual writes.
       process.exitCode = outcome === 'timeout' ? 1 : code;
-      // ...bounded, so a reader that never drains cannot hang the process: the
-      // unref'd timer does not keep the loop alive itself, it only fires if the
-      // pending stdout write does.
-      setTimeout(() => {
-        io.stderr(
-          `four-opencode-git-mcp: stdout not drained ${STDOUT_FLUSH_MS} ms after shutdown; ` +
-            'responses may be truncated, exiting 1\n',
-        );
-        process.exit(1);
-      }, STDOUT_FLUSH_MS).unref();
     })();
   };
 

@@ -228,6 +228,10 @@ describe('stdin EOF with in-flight tools/call (#114)', () => {
       expect(call.result?.content?.[0]?.text).toContain(`REPO — ${basename(repo)}`);
       expect(code).toBe(0);
       expect(stderr).toContain('server ready');
+      // Exit 0 must not be accompanied by a truncation claim: the watchdog is
+      // only armed while a drain is pending (#114).
+      expect(stderr).not.toContain('stdout not drained');
+      expect(stderr).not.toContain('may be truncated');
     },
     CHILD_TIMEOUT_MS + 5000,
   );
@@ -277,6 +281,7 @@ describe('stdin EOF with in-flight tools/call (#114)', () => {
       expect(bytes).toBeGreaterThanOrEqual(LARGE_PAYLOAD_MIN_BYTES);
       expect(text.trimEnd().endsWith(PAYLOAD_END_MARKER)).toBe(true);
       expect(stderr).not.toContain('may be truncated');
+      expect(stderr).not.toContain('stdout not drained');
       expect(code).toBe(0);
     },
     CHILD_TIMEOUT_MS + 5000,

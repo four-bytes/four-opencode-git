@@ -16,7 +16,14 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { tool } from '@opencode-ai/plugin';
 import type { ToolDefinition } from '@opencode-ai/plugin';
-import { drainInFlight } from '../src/mcp';
+import {
+  awaitFlush,
+  drainInFlight,
+  flushResponses,
+  needsDrainWatchdog,
+  STDOUT_FLUSH_MS,
+} from '../src/mcp';
+import type { StdoutStream, Watchdog, WatchdogArmer } from '../src/mcp';
 import { toCallToolResult } from '../src/mcp/adapter';
 import { buildMcpServer, FAILURE_PREFIXES, InFlightTracker, isFailureText } from '../src/mcp/server';
 
@@ -327,5 +334,185 @@ describe('mcp shutdown drain (#114)', () => {
     await expect(first).resolves.toBe('done');
     await draining;
     expect(tracker.size()).toBe(0);
+  });
+});
+
+/**
+ * A stdout stand-in whose sentinel callback and `'drain'` event are fired by
+ * the test, so the flush behaviour is deterministic instead of timing-based.
+ */
+function controlledStdout(options: { accepted: boolean }): {
+  stream: StdoutStream;
+  settle(error?: Error | null): void;
+  drain(): void;
+  drainListeners(): number;
+} {
+  let callback: ((error?: Error | null) => void) | undefined;
+  const listeners = new Set<() => void>();
+  const stream: StdoutStream = {
+    write(_chunk, cb) {
+      callback = cb;
+      return options.accepted;
+    },
+    on(_event, listener) {
+      listeners.add(listener);
+      return undefined;
+    },
+    off(_event, listener) {
+      listeners.delete(listener);
+      return undefined;
+    },
+  };
+  return {
+    stream,
+    settle: (error) => callback?.(error ?? null),
+    drain: () => {
+      for (const listener of [...listeners]) listener();
+    },
+    drainListeners: () => listeners.size,
+  };
+}
+
+/** Records every arming so a test can assert both the count and the cancel. */
+function recordingArmer(): {
+  arm: WatchdogArmer;
+  armed: { cancelled: boolean; fire: () => void }[];
+} {
+  const armed: { cancelled: boolean; fire: () => void }[] = [];
+  return {
+    armed,
+    arm: (onBound): Watchdog => {
+      const entry = { cancelled: false, fire: onBound };
+      armed.push(entry);
+      return { cancel: () => void (entry.cancelled = true) };
+    },
+  };
+}
+
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+describe('mcp stdout flush (#114)', () => {
+  // A false truncation report is worse than none: the decision, not a spawned
+  // process, is what has to be right, so it lives in a pure function.
+  test('needsDrainWatchdog arms only while a drain is pending', () => {
+    // Backpressure: 'drain' is still owed, the wait must be bounded.
+    expect(needsDrainWatchdog(false)).toBe(true);
+    // Accepted write: the callback ends the flush, nothing is queued behind it.
+    expect(needsDrainWatchdog(true)).toBe(false);
+    // No sentinel result at all: no drain to bound.
+    expect(needsDrainWatchdog(undefined)).toBe(false);
+  });
+
+  test('awaitFlush arms nothing for a completed sentinel write', async () => {
+    const stdout = controlledStdout({ accepted: true });
+    const { arm, armed } = recordingArmer();
+    let fired = false;
+
+    const watched = awaitFlush({
+      flush: flushResponses(STDOUT_FLUSH_MS, stdout.stream),
+      onBound: () => {
+        fired = true;
+      },
+      arm,
+    });
+    stdout.settle();
+
+    expect(await watched).toEqual({ outcome: 'flushed' });
+    // `undefined` watchdog: no timer was created, so nothing can fire later.
+    expect(armed).toHaveLength(0);
+    expect(fired).toBe(false);
+  });
+
+  test('awaitFlush arms while draining and cancels the watchdog on completion', async () => {
+    const stdout = controlledStdout({ accepted: false });
+    const { arm, armed } = recordingArmer();
+    let fired = false;
+
+    const watched = awaitFlush({
+      flush: flushResponses(STDOUT_FLUSH_MS, stdout.stream),
+      onBound: () => {
+        fired = true;
+      },
+      arm,
+    });
+    expect(armed).toHaveLength(1);
+    expect(stdout.drainListeners()).toBe(1);
+
+    stdout.drain();
+
+    expect(await watched).toEqual({ outcome: 'flushed' });
+    // Both the timer and the stream listener are released on the success path.
+    expect(armed[0]!.cancelled).toBe(true);
+    expect(stdout.drainListeners()).toBe(0);
+    expect(fired).toBe(false);
+  });
+
+  test('awaitFlush cancels the watchdog when the bound path is taken', async () => {
+    const stdout = controlledStdout({ accepted: false });
+    const { arm, armed } = recordingArmer();
+
+    // The callback never fires and 'drain' never arrives: the bound decides.
+    const watched = awaitFlush({
+      flush: flushResponses(20, stdout.stream),
+      onBound: () => undefined,
+      arm,
+      boundMs: 20,
+    });
+
+    expect(await watched).toEqual({ outcome: 'timeout' });
+    expect(armed[0]!.cancelled).toBe(true);
+    expect(stdout.drainListeners()).toBe(0);
+  });
+
+  // Requirement of the write-callback path: the bound is what keeps a broken
+  // stream from hanging the process, whatever the callback does.
+  test('the flush bound still expires when the write callback never fires', async () => {
+    const stdout = controlledStdout({ accepted: true });
+
+    expect(await flushResponses(20, stdout.stream).result).toEqual({ outcome: 'timeout' });
+  });
+
+  test('a failed write is reported as write-error, not as a clean flush', async () => {
+    const stdout = controlledStdout({ accepted: true });
+    const { arm } = recordingArmer();
+    const failure = Object.assign(new Error('write EPIPE'), { code: 'EPIPE' });
+
+    const watched = awaitFlush({
+      flush: flushResponses(STDOUT_FLUSH_MS, stdout.stream),
+      onBound: () => undefined,
+      arm,
+    });
+    stdout.settle(failure);
+
+    expect(await watched).toEqual({ outcome: 'write-error', error: failure });
+  });
+
+  // The regression this wave fixes: the old code armed a watchdog *after* the
+  // flush and never cancelled it, so any unrelated live handle (a cached child,
+  // a lingering socket) turned a loss-free run into exit 1 + "stdout not
+  // drained". Here the flush is clean and the process provably stays alive
+  // past the bound: no report may fire.
+  test('a clean flush leaves no watchdog behind for an unrelated live handle', async () => {
+    const stdout = controlledStdout({ accepted: true });
+    const { arm, armed } = recordingArmer();
+    let fired = false;
+
+    const watched = awaitFlush({
+      flush: flushResponses(20, stdout.stream),
+      onBound: () => {
+        fired = true;
+      },
+      arm,
+      boundMs: 20,
+    });
+    stdout.settle();
+    expect(await watched).toEqual({ outcome: 'flushed' });
+
+    // Stand-in for that handle: the process is still running when the old
+    // watchdog bound would have expired.
+    await sleep(60);
+
+    expect(armed).toHaveLength(0);
+    expect(fired).toBe(false);
   });
 });
