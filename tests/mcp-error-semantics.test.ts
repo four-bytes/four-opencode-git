@@ -1,0 +1,205 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2025-2026 Four Bytes
+//
+// #114 — failures inside a tool must reach the client as `isError: true`, not as
+// an ordinary answer. Every entry of `FAILURE_PREFIXES` is exercised through a
+// real `tools/call` round trip (in-memory transport), so the list and the
+// handler cannot drift apart: a new failure string added to a tool and not to
+// the list leaves its prefix untested, and the "empty answer" test pins the
+// other direction (no informational result may become an error).
+
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { tool } from '@opencode-ai/plugin';
+import type { ToolDefinition } from '@opencode-ai/plugin';
+import { drainInFlight } from '../src/mcp';
+import { toCallToolResult } from '../src/mcp/adapter';
+import { buildMcpServer, FAILURE_PREFIXES, InFlightTracker, isFailureText } from '../src/mcp/server';
+
+/**
+ * Answers with its own `text` argument, so one connection can drive every
+ * prefix through the real handler. `git_status` is used as the registered name
+ * because the registry only accepts classified tools; the definition itself is
+ * replaced, so no git process runs.
+ */
+function echoTool(): ToolDefinition {
+  return {
+    description: 'Test tool: returns the text argument unchanged.',
+    args: { text: tool.schema.string() },
+    execute: async (input: { text: string }) => input.text,
+  } as unknown as ToolDefinition;
+}
+
+function throwingTool(): ToolDefinition {
+  return {
+    description: 'Test tool: always throws.',
+    args: {},
+    execute: async () => {
+      throw new Error('boom: subprocess died');
+    },
+  } as unknown as ToolDefinition;
+}
+
+let root: string;
+
+beforeAll(() => {
+  root = mkdtempSync(join(tmpdir(), 'four-git-mcp-errors-'));
+});
+
+afterAll(() => {
+  rmSync(root, { recursive: true, force: true });
+});
+
+async function connect(definition: ToolDefinition) {
+  const built = buildMcpServer({ root, readOnly: true, registry: { git_status: definition } });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await built.server.connect(serverTransport);
+
+  const client = new Client({ name: 'four-git-mcp-errors', version: '0.0.0' });
+  await client.connect(clientTransport);
+
+  return {
+    client,
+    built,
+    async close() {
+      await client.close();
+      await built.server.close();
+    },
+    async text(result: Awaited<ReturnType<Client['callTool']>>): Promise<string> {
+      return (result.content as { type: string; text: string }[])[0]!.text;
+    },
+  };
+}
+
+describe('mcp failure semantics (#114)', () => {
+  test('a throwing tool returns isError with its message instead of a JSON-RPC error', async () => {
+    const conn = await connect(throwingTool());
+    try {
+      // A rejected promise here would mean the throw became a protocol fault.
+      const result = await conn.client.callTool({ name: 'git_status', arguments: {} });
+
+      expect(result.isError).toBe(true);
+      expect(await conn.text(result)).toBe('boom: subprocess died');
+    } finally {
+      await conn.close();
+    }
+  });
+
+  test('every FAILURE_PREFIXES entry reaches the client as isError: true', async () => {
+    // The list is the contract: no duplicates, no empty entry that would match
+    // every result.
+    expect(new Set(FAILURE_PREFIXES).size).toBe(FAILURE_PREFIXES.length);
+    for (const prefix of FAILURE_PREFIXES) expect(prefix.length).toBeGreaterThan(1);
+
+    const conn = await connect(echoTool());
+    try {
+      for (const prefix of FAILURE_PREFIXES) {
+        const text = `${prefix}detail from the tool body`;
+        const result = await conn.client.callTool({ name: 'git_status', arguments: { text } });
+
+        expect({ prefix, isError: result.isError }).toEqual({ prefix, isError: true });
+        expect(await conn.text(result)).toBe(text);
+      }
+    } finally {
+      await conn.close();
+    }
+  });
+
+  test('an empty answer stays a successful result, not isError', async () => {
+    const conn = await connect(echoTool());
+    try {
+      for (const text of [
+        'No changes to show.',
+        'No git history found',
+        'No bot findings on PR #12',
+        'No review comments on PR #12.',
+        'No open merge requests.',
+        'No source files in directory',
+        'GIT LOG — no commits found',
+        'PR RISK — 0 commits, 0 files between main and HEAD',
+        'PR RISK — no uncommitted changes (staged or unstaged); pass `base`/`head`',
+        '✓ Created label "bug" (#ff0000) in four-bytes/four-opencode-git',
+        'GH ISSUE LIST — four-bytes/four-opencode-git — no open issues found.',
+      ]) {
+        const result = await conn.client.callTool({ name: 'git_status', arguments: { text } });
+        expect({ text, isError: result.isError }).toEqual({ text, isError: undefined });
+      }
+    } finally {
+      await conn.close();
+    }
+  });
+
+  test('isFailureText only looks at the leading text', () => {
+    expect(isFailureText('Fixed an error in git_status')).toBe(false);
+    expect(isFailureText('  Error: padded but still a failure')).toBe(true);
+    expect(isFailureText('Not a git repository.')).toBe(true);
+    // A failure appended to a multi-line success report is not promoted: the
+    // operation itself did happen.
+    expect(isFailureText('✓ Issue #3 closed\n⚠ Failed to post comment: boom')).toBe(false);
+  });
+
+  test('toCallToolResult omits isError for a normal result and sets it on request', () => {
+    expect(toCallToolResult('plain output')).toEqual({
+      content: [{ type: 'text', text: 'plain output' }],
+    });
+    expect(toCallToolResult('Error: boom', { isError: true })).toEqual({
+      content: [{ type: 'text', text: 'Error: boom' }],
+      isError: true,
+    });
+    // The flag is never `false`: absent keeps the shape every client knows.
+    expect('isError' in toCallToolResult('ok', { isError: false })).toBe(false);
+  });
+});
+
+describe('mcp shutdown drain (#114)', () => {
+  test('drainInFlight returns settled immediately when nothing is in flight', async () => {
+    const tracker = new InFlightTracker();
+    expect(tracker.size()).toBe(0);
+    expect(await drainInFlight(tracker, 1000)).toBe('settled');
+  });
+
+  test('drainInFlight waits for a pending call to settle', async () => {
+    const tracker = new InFlightTracker();
+    let release: (() => void) | undefined;
+    const work = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    void tracker.track(work);
+    expect(tracker.size()).toBe(1);
+
+    setTimeout(() => release?.(), 20);
+    expect(await drainInFlight(tracker, 2000)).toBe('settled');
+    expect(tracker.size()).toBe(0);
+  });
+
+  test('drainInFlight reports timeout when the bound expires with work pending', async () => {
+    const tracker = new InFlightTracker();
+    void tracker.track(new Promise<void>(() => undefined));
+
+    expect(await drainInFlight(tracker, 20)).toBe('timeout');
+    expect(tracker.size()).toBe(1);
+  });
+
+  test('a call that starts while draining is awaited as well', async () => {
+    const tracker = new InFlightTracker();
+    let releaseSecond: (() => void) | undefined;
+    const second = new Promise<void>((resolve) => {
+      releaseSecond = resolve;
+    });
+
+    // The first call settles immediately and, like stdin EOF racing a request,
+    // another one starts while `settled()` is waiting.
+    const first = tracker.track(Promise.resolve('done'));
+    const draining = tracker.settled();
+    void tracker.track(second);
+    setTimeout(() => releaseSecond?.(), 20);
+
+    await expect(first).resolves.toBe('done');
+    await draining;
+    expect(tracker.size()).toBe(0);
+  });
+});

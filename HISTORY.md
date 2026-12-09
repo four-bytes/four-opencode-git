@@ -1,5 +1,33 @@
 # HISTORY — four-opencode-git
 
+## 0.8.5 — MCP error semantics, readable --root, graceful stdin EOF (#114)
+- **Failures no longer look like success.** `tools/call` never set `isError`, and every tool body
+  catches its own exception and returns a string — so `Not a git repository.`, `Error: …` and
+  `Failed to list issues: …` reached the model as ordinary answers. A throw from a tool now becomes
+  a result with `isError: true` and the message as text (not a JSON-RPC error: clients expect a
+  result). Swallowed failures are recognised by `FAILURE_PREFIXES` in `src/mcp/server.ts`, one
+  explicit documented list measured from the real return statements in `src/tools/` and `src/lib/`
+  (17 entries, each with a test). Empty answers (`No changes to show.`, `No git history found`,
+  `⚠` warning lines appended to a success) deliberately stay successful results.
+  `toCallToolResult` now returns the SDK's `CallToolResult` type instead of a hand-rolled literal.
+- **`--root` must be readable and searchable.** `assertRoot` only `stat`-checked the path, so a
+  directory that existed but was unreadable started the server and degraded into "config missing" /
+  "not a git repository" on every call. `accessSync(root, R_OK | X_OK)` now runs in the same guard
+  and exits 2 before the transport opens.
+- **stdin EOF awaits in-flight calls.** The shutdown handler called `server.close()` and exited,
+  dropping every `tools/call` that was still running: with a piped batch both call responses never
+  arrived and the process exited 0. `InFlightTracker` counts running handlers; `drainInFlight`
+  awaits them with a bounded 5 s wait (`SHUTDOWN_GRACE_MS`), then closes and exits — 0 when
+  everything settled, 1 when the bound expired with work still pending. `flushResponses` yields one
+  event-loop tick so the SDK has written the responses before `process.exit()`.
+- New `tests/mcp-error-semantics.test.ts` (throw → `isError`, every prefix → `isError`, empty answers
+  stay clean, drain/tracker behaviour) and `tests/mcp-stdin-eof.test.ts` (spawns `dist/mcp.js`, pipes
+  `initialize` + `tools/list` + a call that is still running when stdin closes → all three responses
+  and exit 0; a call beyond the bound → non-zero exit). `tests/mcp.test.ts` grew the unreadable-root
+  case (chmod 000, restored afterwards).
+- `four-forge` vendors `dist/mcp.js` as `server/mcp.js`; its copy is now one version behind and gets
+  resynced in its own wave — not touched here.
+
 ## 0.8.4 — MCP server version derived from package.json (#136)
 - `SERVER_VERSION` (`src/mcp/server.ts`) was a hand-synced literal, correct when introduced at 0.8.1 —
   it then reported 0.8.1 for two releases (0.8.2 and 0.8.3). It is now `pkg.version` from a static

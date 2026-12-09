@@ -16,6 +16,7 @@
 
 import { tool } from '@opencode-ai/plugin';
 import type { ToolContext, ToolDefinition, ToolResult } from '@opencode-ai/plugin';
+import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { toJsonSchema, v1ToolContext } from '../lib/v2-adapter';
 import type { V2ExecuteContext } from '../lib/v2-adapter';
 
@@ -49,15 +50,24 @@ export function parseToolInput(
   return schema.parse(rawArguments ?? {}) as Parameters<typeof definition.execute>[0];
 }
 
-/** A single MCP text content block. */
-export interface McpTextContent {
-  type: 'text';
-  text: string;
-}
+/**
+ * The MCP `tools/call` result shape this adapter emits.
+ *
+ * The SDK's own type, not a hand-rolled literal: `isError` and
+ * `structuredContent` are part of the protocol, and a local copy drifts the
+ * moment the SDK adds a field (#114).
+ */
+export type McpCallToolResult = CallToolResult;
 
-/** The MCP `tools/call` result shape this adapter emits. */
-export interface McpCallToolResult {
-  content: McpTextContent[];
+/** Options for {@link toCallToolResult}. */
+export interface CallToolResultOptions {
+  /**
+   * Marks the text as a failure so the client shows it as an error instead of
+   * an ordinary answer. Set by the `tools/call` handler for a thrown exception
+   * and for a swallowed failure it recognises (see `FAILURE_PREFIXES` in
+   * `src/mcp/server.ts`).
+   */
+  readonly isError?: boolean;
 }
 
 /**
@@ -75,10 +85,18 @@ export interface McpCallToolResult {
  *
  * Dropping is deliberate and visible in exactly one place, so a future tool that
  * starts returning attachments cannot silently lose them unnoticed.
+ *
+ * `isError` is only written when true, so a successful result keeps the plain
+ * `{ content: [...] }` shape every MCP client already understands.
  */
-export function toCallToolResult(result: ToolResult): McpCallToolResult {
+export function toCallToolResult(
+  result: ToolResult,
+  options: CallToolResultOptions = {},
+): CallToolResult {
   const text = typeof result === 'string' ? result : result.output;
-  return { content: [{ type: 'text', text }] };
+  const mapped: CallToolResult = { content: [{ type: 'text', text }] };
+  if (options.isError === true) mapped.isError = true;
+  return mapped;
 }
 
 /**

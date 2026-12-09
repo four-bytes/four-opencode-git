@@ -31,6 +31,59 @@ const defaultIO: CliIO = {
 };
 
 /**
+ * How long a shutdown waits for in-flight `tools/call` handlers before it gives
+ * up (#114). The wait is bounded because the client that closed stdin is gone
+ * and a wedged tool must not keep the process alive: 5 s is long enough for a
+ * normal `git`/`gh` call to finish, and a call that outlives it is reported as a
+ * truncated run (non-zero exit), never as success.
+ */
+export const SHUTDOWN_GRACE_MS = 5000;
+
+/** The bit of in-flight bookkeeping the shutdown needs (see `InFlightTracker`). */
+export interface InFlightWork {
+  size(): number;
+  settled(): Promise<void>;
+}
+
+/**
+ * Waits for in-flight `tools/call` handlers, bounded by `graceMs`.
+ *
+ * `'settled'` means every response was produced; `'timeout'` means the bound
+ * expired with work still pending, so the run is incomplete and the caller must
+ * exit non-zero. No pending work returns immediately (the fast path).
+ */
+export async function drainInFlight(
+  work: InFlightWork,
+  graceMs = SHUTDOWN_GRACE_MS,
+): Promise<'settled' | 'timeout'> {
+  if (work.size() === 0) return 'settled';
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const bound = new Promise<'timeout'>((resolve) => {
+      timer = setTimeout(() => resolve('timeout'), graceMs);
+    });
+    return await Promise.race([work.settled().then(() => 'settled' as const), bound]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+/**
+ * Yields to the event loop before exit so the SDK can serialise and write the
+ * responses it produced after a handler resolved (`Protocol._onrequest` sends a
+ * result one link further down the promise chain than the handler itself).
+ * One macrotask tick is enough to drain every queued microtask, including that
+ * send; the extra tick is cheap insurance. `process.exit()` after this cannot
+ * truncate a response that was already handed to stdout.
+ */
+export async function flushResponses(ticks = 2): Promise<void> {
+  for (let index = 0; index < ticks; index += 1) {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+}
+
+/**
  * Runs the CLI and returns the process exit code.
  *
  * Returning 0 for a *server* run does not exit: the transport keeps the process
@@ -90,11 +143,20 @@ export async function main(argv: string[], io: CliIO = defaultIO): Promise<numbe
   );
 
   // A client that goes away closes stdin; that is a clean shutdown, not a crash.
+  // In-flight `tools/call` handlers must still be awaited: a piped batch ends
+  // stdin right after the last request, and exiting on the spot lost every call
+  // response while still reporting success (#114).
   let shuttingDown = false;
   const shutdown = (code: number): void => {
     if (shuttingDown) return;
     shuttingDown = true;
-    void built.server.close().finally(() => process.exit(code));
+    void (async () => {
+      const outcome = await drainInFlight(built.inFlight);
+      await flushResponses();
+      await built.server.close().catch(() => undefined);
+      // A truncated run must not look successful.
+      process.exit(outcome === 'timeout' ? 1 : code);
+    })();
   };
 
   process.stdin.on('end', () => shutdown(0));
