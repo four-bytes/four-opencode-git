@@ -1,8 +1,8 @@
 # HISTORY — four-opencode-git
 
 ## 0.8.4 — MCP server version derived from package.json (#136)
-- `SERVER_VERSION` (`src/mcp/server.ts`) was a hand-synced literal, last correct at 0.8.0 —
-  it reported 0.8.1 for three releases. It is now `pkg.version` from a static
+- `SERVER_VERSION` (`src/mcp/server.ts`) was a hand-synced literal, correct when introduced at 0.8.1 —
+  it then reported 0.8.1 for two releases (0.8.2 and 0.8.3). It is now `pkg.version` from a static
   `import pkg from '../../package.json' with { type: 'json' }`; Bun bundles the JSON inline, so
   `dist/mcp.js` needs no `package.json` next to it (four-forge vendors it as `server/mcp.js`).
 - `tsconfig.json`: `resolveJsonModule` for that import. The comment telling maintainers to keep
