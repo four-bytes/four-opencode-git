@@ -14,7 +14,7 @@ export const forgePrResolveThreadTool = tool({
       .string()
       .describe('Review thread id, as printed by forge_pr_threads (e.g. PRRT_kwDO…)'),
     repo: tool.schema.string().optional().describe('Repo in owner/repo format (overrides detection target)'),
-    backend: tool.schema.enum(['github', 'gitlab', 'forgejo'], 'Force a backend').optional(),
+    backend: tool.schema.enum(['github', 'gitlab', 'forgejo']).describe('Force a backend').optional(),
   },
   async execute(args, ctx) {
     const threadId = args.threadId as string;

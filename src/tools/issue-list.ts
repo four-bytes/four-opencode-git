@@ -219,7 +219,8 @@ export const issueListTool = tool({
       .describe('Maximum number of issues to return (default: 20)'),
     search: tool.schema.string().optional().describe('Search term to filter issues by title/body'),
     backend: tool.schema
-      .enum(BACKENDS, 'Force a backend, overriding origin-remote detection')
+      .enum(BACKENDS)
+      .describe('Force a backend, overriding origin-remote detection')
       .optional(),
   },
 

@@ -53,7 +53,7 @@ export const forgeIssueCommentListTool = tool({
     issue: tool.schema.number().describe('Issue or PR number'),
     limit: tool.schema.number().optional().describe('How many of the most recent comments to show (default: 10)'),
     repo: tool.schema.string().optional().describe('Repo in owner/repo format (overrides detection target)'),
-    backend: tool.schema.enum(['github', 'gitlab', 'forgejo'], 'Force a backend').optional(),
+    backend: tool.schema.enum(['github', 'gitlab', 'forgejo']).describe('Force a backend').optional(),
   },
   async execute(args, ctx) {
     const issueNum = args.issue as number;

@@ -19,7 +19,7 @@ export const forgeLabelListTool = tool({
     'List the labels of the current repo regardless of forge. Detects GitHub/Forgejo/GitLab from the origin remote (override with `backend`) and prints each label normalized to `name  #color  description`.',
   args: {
     repo: tool.schema.string().optional().describe('Repo in owner/repo format (overrides detection target)'),
-    backend: tool.schema.enum(['github', 'gitlab', 'forgejo'], 'Force a backend').optional(),
+    backend: tool.schema.enum(['github', 'gitlab', 'forgejo']).describe('Force a backend').optional(),
   },
   async execute(args, ctx) {
     const repoArg = args.repo as string | undefined;

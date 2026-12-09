@@ -14,7 +14,7 @@ export const forgePrStatusTool = tool({
   args: {
     pr: tool.schema.number().describe('PR or MR number (!N for GitLab)'),
     repo: tool.schema.string().optional().describe('Repo in owner/repo format (overrides detection target)'),
-    backend: tool.schema.enum(['github', 'gitlab', 'forgejo'], 'Force a backend').optional(),
+    backend: tool.schema.enum(['github', 'gitlab', 'forgejo']).describe('Force a backend').optional(),
   },
   async execute(args, ctx) {
     const pr = args.pr as number;

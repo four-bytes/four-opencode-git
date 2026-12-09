@@ -18,7 +18,7 @@ export const forgePrCreateTool = tool({
     base: tool.schema.string().optional().describe('Target branch (defaults to repo default branch / main)'),
     draft: tool.schema.boolean().optional().describe('Create as draft (GitHub only)'),
     repo: tool.schema.string().optional().describe('Repo in owner/repo format (overrides detection target)'),
-    backend: tool.schema.enum(['github', 'gitlab', 'forgejo'], 'Force a backend').optional(),
+    backend: tool.schema.enum(['github', 'gitlab', 'forgejo']).describe('Force a backend').optional(),
   },
   async execute(args, ctx) {
     const title = (args.title as string)?.trim();

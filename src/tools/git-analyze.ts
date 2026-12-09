@@ -38,7 +38,7 @@ export const gitAnalyze = tool({
     "Analyze git history for risk, coupling, ownership, and trends. Choose metric: curse_score (dangerous files), bus_factor (orphan risk per directory), implicit_coupling (co-commit pairs), ownership (author breakdown), blast_radius (impact analysis), trend (risk trajectory), pr_risk (change-set risk — uncommitted by default, or a committed range via base/head).",
 
   args: {
-    metric: tool.schema.enum(METRICS, "Analysis metric to run"),
+    metric: tool.schema.enum(METRICS).describe("Analysis metric to run"),
     top: tool.schema.number().optional().describe("Number of results to return (for curse_score, trend)"),
     since: tool.schema
       .string()
