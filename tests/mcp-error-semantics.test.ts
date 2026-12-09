@@ -109,6 +109,94 @@ describe('mcp failure semantics (#114)', () => {
     }
   });
 
+  /**
+   * The loop above proves that *the handler* matches the list. This test takes
+   * the other direction: the strings are copied verbatim from the return
+   * statements, with the `file:line` in a comment, so the list is measured
+   * against the tools instead of against itself. A message that changes shape
+   * in a tool, or a prefix that never matched it, fails here.
+   */
+  test('verbatim tool messages land on the right side of the list', async () => {
+    const cases: ReadonlyArray<{ where: string; text: string; isError: boolean }> = [
+      // src/tools/git-status.ts:433
+      { where: 'git_status outside a repository', text: 'Not a git repository.', isError: true },
+      // src/tools/git-log-structured.ts:40
+      {
+        where: 'git_log_structured input validation',
+        text: 'Error: pickaxe and grep_diff are mutually exclusive',
+        isError: true,
+      },
+      // src/tools/git-diff.ts:185
+      {
+        where: 'git_diff failure',
+        text: 'Error getting diff: fatal: bad revision HEAD',
+        isError: true,
+      },
+      // src/tools/pr-risk.ts:113 (same string for `base` and `head`)
+      {
+        where: 'pr_risk non-empty ref validation',
+        text: 'PR RISK — `base` must be a non-empty git ref',
+        isError: true,
+      },
+      // src/tools/pr-risk.ts:90
+      {
+        where: 'pr_risk without a resolvable default base',
+        text: 'PR RISK — no base ref found (tried origin/main, main); pass `base` explicitly.',
+        isError: true,
+      },
+      // src/tools/pr-risk.ts:154
+      {
+        where: 'pr_risk with an unresolvable base',
+        text: 'PR RISK — base ref `nope` does not resolve in /tmp/repo',
+        isError: true,
+      },
+      // src/tools/pr-risk.ts:72
+      {
+        where: 'pr_risk with an unknown argument',
+        text: 'PR RISK — unknown argument: `path`. pr_risk accepts `base` and `head`; use `directory` for the repository root.',
+        isError: true,
+      },
+      // src/lib/gitlab-utils.ts:135
+      {
+        where: 'missing GitLab token',
+        text: 'No GitLab token for gitlab.example.invalid (set GITLAB_TOKEN_EXAMPLE)',
+        isError: true,
+      },
+      // src/tools/forge-issue-create.ts:43 — provider surface, starts with `GitLab `
+      {
+        where: 'GitLab unsupported operation',
+        text: 'GitLab issue creation is not supported yet. Use the GitLab UI or `glab` CLI.',
+        isError: true,
+      },
+      // Counter-examples: the call delivered what was asked, so it stays a
+      // result. src/tools/gh-pr-close.ts:41
+      {
+        where: 'gh_pr_close on an already merged PR',
+        text: 'PR #7 is already merged. Nothing to close.',
+        isError: false,
+      },
+      // src/tools/forgejo-repo-create.ts:117
+      {
+        where: 'forgejo_repo_create on an existing repo',
+        text: 'Repository acme/widgets already exists.',
+        isError: false,
+      },
+    ];
+
+    const conn = await connect(echoTool());
+    try {
+      for (const { where, text, isError } of cases) {
+        const result = await conn.client.callTool({ name: 'git_status', arguments: { text } });
+        expect({ where, isError: result.isError }).toEqual({
+          where,
+          isError: isError ? true : undefined,
+        });
+      }
+    } finally {
+      await conn.close();
+    }
+  });
+
   test('an empty answer stays a successful result, not isError', async () => {
     const conn = await connect(echoTool());
     try {

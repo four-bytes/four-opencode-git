@@ -7,8 +7,12 @@
   a result with `isError: true` and the message as text (not a JSON-RPC error: clients expect a
   result). Swallowed failures are recognised by `FAILURE_PREFIXES` in `src/mcp/server.ts`, one
   explicit documented list measured from the real return statements in `src/tools/` and `src/lib/`
-  (17 entries, each with a test). Empty answers (`No changes to show.`, `No git history found`,
-  `⚠` warning lines appended to a success) deliberately stay successful results.
+  (each entry with a test: one loop over the list plus one verbatim string per entry, so the list is
+  measured against the tools instead of against itself). Empty answers (`No changes to show.`,
+  `No git history found`, `⚠` warning lines appended to a success) deliberately stay successful
+  results. The `pr_risk` early returns were the last gap: an empty `base`/`head` was returned as an
+  ordinary result, and every early return in `src/tools/pr-risk.ts` is now classified by what it
+  means (invalid input, unreadable range → failure; empty change set → result).
   `toCallToolResult` now returns the SDK's `CallToolResult` type instead of a hand-rolled literal.
 - **`--root` must be readable and searchable.** `assertRoot` only `stat`-checked the path, so a
   directory that existed but was unreadable started the server and degraded into "config missing" /
@@ -18,13 +22,19 @@
   dropping every `tools/call` that was still running: with a piped batch both call responses never
   arrived and the process exited 0. `InFlightTracker` counts running handlers; `drainInFlight`
   awaits them with a bounded 5 s wait (`SHUTDOWN_GRACE_MS`), then closes and exits — 0 when
-  everything settled, 1 when the bound expired with work still pending. `flushResponses` yields one
-  event-loop tick so the SDK has written the responses before `process.exit()`.
-- New `tests/mcp-error-semantics.test.ts` (throw → `isError`, every prefix → `isError`, empty answers
-  stay clean, drain/tracker behaviour) and `tests/mcp-stdin-eof.test.ts` (spawns `dist/mcp.js`, pipes
+  everything settled, 1 when the bound expired with work still pending. `flushResponses` no longer
+  guesses with event-loop ticks: it awaits a zero-length write callback on `process.stdout` (ordered
+  behind every queued response) and honours a `false` return with `'drain'`; because Bun resolves
+  that callback while bytes are still buffered, the success path sets `process.exitCode` and lets
+  the loop drain, with an unref'd 1 s watchdog (`STDOUT_FLUSH_MS`) that reports a blocked stdout as
+  a truncated run instead of hanging.
+- New `tests/mcp-error-semantics.test.ts` (throw → `isError`, every prefix → `isError`, verbatim
+  source strings incl. two counter-examples that must stay clean, empty answers stay clean,
+  drain/tracker behaviour) and `tests/mcp-stdin-eof.test.ts` (spawns `dist/mcp.js`, pipes
   `initialize` + `tools/list` + a call that is still running when stdin closes → all three responses
-  and exit 0; a call beyond the bound → non-zero exit). `tests/mcp.test.ts` grew the unreadable-root
-  case (chmod 000, restored afterwards).
+  and exit 0; a call beyond the bound → non-zero exit; a ~3.4 MB `git_log_structured` response read
+  by a 100 ms-slow client → byte length ≥ 256 KB and the trailing marker intact). `tests/mcp.test.ts`
+  grew the unreadable-root case (chmod 000, restored afterwards).
 - `four-forge` vendors `dist/mcp.js` as `server/mcp.js`; its copy is now one version behind and gets
   resynced in its own wave — not touched here.
 

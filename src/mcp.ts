@@ -70,16 +70,54 @@ export async function drainInFlight(
 }
 
 /**
- * Yields to the event loop before exit so the SDK can serialise and write the
- * responses it produced after a handler resolved (`Protocol._onrequest` sends a
- * result one link further down the promise chain than the handler itself).
- * One macrotask tick is enough to drain every queued microtask, including that
- * send; the extra tick is cheap insurance. `process.exit()` after this cannot
- * truncate a response that was already handed to stdout.
+ * Upper bound for the stdout flush (#114). Draining a pipe costs a few
+ * syscalls even for a multi-megabyte response, and a client that stopped
+ * reading is gone: it must not keep the process alive.
  */
-export async function flushResponses(ticks = 2): Promise<void> {
-  for (let index = 0; index < ticks; index += 1) {
-    await new Promise<void>((resolve) => setImmediate(resolve));
+export const STDOUT_FLUSH_MS = 1000;
+
+/**
+ * Waits until every response already handed to stdout has left the process.
+ *
+ * Why a write callback instead of event-loop ticks (#114): a `tools/call`
+ * response is sent one promise link after its handler resolves
+ * (`Protocol._onrequest`), and a large payload sits in the stream's buffer.
+ * Two `setImmediate` turns were a guess — measured against a 1 MB response, two
+ * ticks delivered only a quarter of it before `process.exit()`. A zero-length
+ * write is ordered behind every response already queued, so its callback runs
+ * only when that queue has been written out; a `false` return means the pipe is
+ * full, and `'drain'` is the event that ends the backpressure.
+ *
+ * That callback is necessary but, measured in Bun, not sufficient: it resolves
+ * while most of a 1 MB response is still buffered and `writableLength`/
+ * `writableNeedDrain` already report zero. The caller therefore never
+ * `process.exit()`s on the success path — it sets `process.exitCode` and lets
+ * the loop end once the buffer is empty (see {@link main}). This function
+ * returns `'timeout'` when the bound expires with the stream still blocked, so
+ * a stuck reader is reported as a truncated run instead of a silent success.
+ */
+export async function flushResponses(
+  boundMs = STDOUT_FLUSH_MS,
+): Promise<'flushed' | 'timeout'> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let onDrain: (() => void) | undefined;
+
+  try {
+    const flushed = new Promise<'flushed'>((resolve) => {
+      // Empty write: no bytes on the protocol channel, but ordered after every
+      // response already queued, so its callback waits for them.
+      if (!process.stdout.write('', () => resolve('flushed'))) {
+        onDrain = () => resolve('flushed');
+        process.stdout.once('drain', onDrain);
+      }
+    });
+    const bound = new Promise<'timeout'>((resolve) => {
+      timer = setTimeout(() => resolve('timeout'), boundMs);
+    });
+    return await Promise.race([flushed, bound]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    if (onDrain !== undefined) process.stdout.off('drain', onDrain);
   }
 }
 
@@ -155,8 +193,10 @@ export async function main(argv: string[], io: CliIO = defaultIO): Promise<numbe
       // The exit code alone hides how much was lost; capture the count before
       // closing the server so the diagnostic names the real backlog.
       const pending = built.inFlight.size();
-      await flushResponses();
       await built.server.close().catch(() => undefined);
+      // Flush *after* the close: the response of the last handler is sent one
+      // promise link later, and only then is it queued on stdout (#114).
+      const flushed = await flushResponses();
       // A truncated run must not look successful, and the code alone is not a
       // diagnostic: say that the grace bound expired and how much was running.
       if (outcome === 'timeout') {
@@ -165,7 +205,29 @@ export async function main(argv: string[], io: CliIO = defaultIO): Promise<numbe
             `${pending} call(s) still in flight; exiting 1\n`,
         );
       }
-      process.exit(outcome === 'timeout' ? 1 : code);
+      if (flushed === 'timeout') {
+        io.stderr(
+          `four-opencode-git-mcp: stdout still blocked after ${STDOUT_FLUSH_MS} ms; ` +
+            'responses may be truncated, exiting 1\n',
+        );
+        process.exit(1);
+      }
+      // Never `process.exit()` on the success path: measured in Bun, an exit
+      // right after the flush callback still dropped three quarters of a 1 MB
+      // response, because the callback fires while the pipe buffer is pending.
+      // Setting the code and letting the loop run empty is the only wait that
+      // is ordered behind the actual writes.
+      process.exitCode = outcome === 'timeout' ? 1 : code;
+      // ...bounded, so a reader that never drains cannot hang the process: the
+      // unref'd timer does not keep the loop alive itself, it only fires if the
+      // pending stdout write does.
+      setTimeout(() => {
+        io.stderr(
+          `four-opencode-git-mcp: stdout not drained ${STDOUT_FLUSH_MS} ms after shutdown; ` +
+            'responses may be truncated, exiting 1\n',
+        );
+        process.exit(1);
+      }, STDOUT_FLUSH_MS).unref();
     })();
   };
 

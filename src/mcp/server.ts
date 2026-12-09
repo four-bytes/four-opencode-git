@@ -136,11 +136,20 @@ export const FAILURE_PREFIXES = [
   'File not found in git history: ',
   // `issue_list` on an unrecognised host (src/lib/forge-resolver.ts).
   'No issue backend for ',
-  // `pr_risk`: the requested ref does not resolve, or the argument is unknown.
+  // `pr_risk` (src/tools/pr-risk.ts), in the order `execute()` reaches them:
+  //   line 72  unknown argument        → invalid input
+  //   line 113 `base`/`head` empty or not a string → invalid input
+  //   line  90 no default base ref     → range mode without a resolvable base
+  //   line 154/157 ref does not resolve → unreadable range
+  // Every one of these means the call could not deliver what was asked. The
+  // two *empty* answers of the same tool (line 145 no uncommitted changes,
+  // line 165 zero commits/files) stay successful results and are not listed.
+  'PR RISK — unknown argument',
+  'PR RISK — `base` must be a non-empty git ref',
+  'PR RISK — `head` must be a non-empty git ref',
+  'PR RISK — no base ref found',
   'PR RISK — base ref ',
   'PR RISK — head ref ',
-  'PR RISK — no base ref found',
-  'PR RISK — unknown argument',
 ] as const;
 
 /** True when a tool's returned text reports a failure (see {@link FAILURE_PREFIXES}). */

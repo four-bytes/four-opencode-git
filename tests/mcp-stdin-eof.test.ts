@@ -76,14 +76,28 @@ interface JsonRpcResponse {
   result?: { content?: { text?: string }[]; isError?: boolean };
 }
 
+interface PipedBatchOptions {
+  readonly repo: string;
+  /** Prepended to `PATH`; omit to use the real `git`. */
+  readonly shimDir?: string;
+  /** The `tools/call` in the batch (default: `git_status` without arguments). */
+  readonly call?: { readonly name: string; readonly arguments: Record<string, unknown> };
+  /**
+   * Milliseconds between `stdin.end()` and the first stdout read. With a large
+   * response this models a client that is not draining instantly; the delay is
+   * what made the pre-#114 truncation deterministic instead of a race.
+   */
+  readonly readerDelayMs?: number;
+}
+
 /**
  * Pipes `initialize` + `tools/list` + one `tools/call`, closes stdin
  * immediately, and collects the responses plus the exit code.
  */
 async function runPipedBatch(
-  repo: string,
-  shimDir: string,
+  options: PipedBatchOptions,
 ): Promise<{ code: number; responses: JsonRpcResponse[]; stderr: string }> {
+  const call = options.call ?? { name: 'git_status', arguments: {} };
   const bracket = [
     {
       jsonrpc: '2.0',
@@ -101,24 +115,32 @@ async function runPipedBatch(
       jsonrpc: '2.0',
       id: 3,
       method: 'tools/call',
-      params: { name: 'git_status', arguments: {} },
+      params: { name: call.name, arguments: call.arguments },
     },
   ];
 
-  const child = Bun.spawn([process.execPath, DIST, '--root', repo], {
+  const env = { ...process.env };
+  if (options.shimDir !== undefined) {
+    env.PATH = `${options.shimDir}:${process.env.PATH ?? ''}`;
+  }
+
+  const child = Bun.spawn([process.execPath, DIST, '--root', options.repo], {
     stdin: 'pipe',
     stdout: 'pipe',
     stderr: 'pipe',
-    env: { ...process.env, PATH: `${shimDir}:${process.env.PATH ?? ''}` },
+    env,
   });
-
-  // Start reading before the child exits, so a full pipe buffer cannot block it.
-  const stdoutText = new Response(child.stdout).text();
-  const stderrText = new Response(child.stderr).text();
 
   child.stdin.write(`${bracket.map((message) => JSON.stringify(message)).join('\n')}\n`);
   await child.stdin.flush();
   child.stdin.end();
+
+  // Start reading before the child exits, so a full pipe buffer cannot block it.
+  if (options.readerDelayMs !== undefined) {
+    await new Promise<void>((resolve) => setTimeout(resolve, options.readerDelayMs));
+  }
+  const stdoutText = new Response(child.stdout).text();
+  const stderrText = new Response(child.stderr).text();
 
   const timeout = new Promise<'timeout'>((resolve) => {
     setTimeout(() => resolve('timeout'), CHILD_TIMEOUT_MS);
@@ -139,6 +161,49 @@ async function runPipedBatch(
 
 let repo: string;
 
+/**
+ * Trailing marker of the large payload below: the oldest commit's subject ends
+ * with it, and `git_log_structured` prints newest-first, so it is the last line
+ * of the response. A truncated response loses it.
+ */
+const PAYLOAD_END_MARKER = 'PAYLOAD-END-MARKER';
+const LARGE_LOG_COMMITS = 4000;
+const LARGE_LOG_SUBJECT_CHARS = 800;
+const LARGE_PAYLOAD_MIN_BYTES = 256 * 1024;
+
+/**
+ * A repository whose `git log` is a multi-megabyte answer (4000 commits with
+ * 800-char subjects → ~3.4 MB formatted). `git fast-import` builds it in one
+ * process, so the fixture costs milliseconds instead of 4000 child processes.
+ */
+function makeLargeLogRepo(): string {
+  const dir = makeTempDir('four-git-mcp-large-');
+  git(dir, 'init', '--quiet', '--initial-branch=main');
+
+  const chunks: string[] = [];
+  for (let index = 0; index < LARGE_LOG_COMMITS; index += 1) {
+    const subject =
+      index === 0
+        ? `${'c'.repeat(LARGE_LOG_SUBJECT_CHARS)} ${PAYLOAD_END_MARKER}`
+        : `commit ${index} ${'x'.repeat(LARGE_LOG_SUBJECT_CHARS)}`;
+    const message = `${subject}\n`;
+    chunks.push(
+      `commit refs/heads/main\nmark :${index + 1}\n` +
+        `author Load Test <load@example.invalid> ${1700000000 + index} +0000\n` +
+        `committer Load Test <load@example.invalid> ${1700000000 + index} +0000\n` +
+        `data ${Buffer.byteLength(message)}\n${message}`,
+    );
+  }
+
+  execFileSync('git', ['fast-import', '--quiet'], {
+    cwd: dir,
+    input: chunks.join(''),
+    stdio: ['pipe', 'ignore', 'pipe'],
+    maxBuffer: 8 * 1024 * 1024,
+  });
+  return dir;
+}
+
 beforeAll(() => {
   ensureBundle();
   repo = makeRepo();
@@ -153,7 +218,7 @@ describe('stdin EOF with in-flight tools/call (#114)', () => {
     'answers every request and exits 0 when the call finishes inside the grace window',
     async () => {
       const shim = installGitShim(1);
-      const { code, responses, stderr } = await runPipedBatch(repo, shim);
+      const { code, responses, stderr } = await runPipedBatch({ repo, shimDir: shim });
       const ids = responses.map((response) => response.id);
 
       // All three responses: initialize, tools/list and the in-flight call.
@@ -172,7 +237,7 @@ describe('stdin EOF with in-flight tools/call (#114)', () => {
     async () => {
       // 8 s of git against a 5 s bound: the drain must give up and say so.
       const shim = installGitShim(8);
-      const { code, responses, stderr } = await runPipedBatch(repo, shim);
+      const { code, responses, stderr } = await runPipedBatch({ repo, shimDir: shim });
       const ids = responses.map((response) => response.id);
 
       expect(ids).toContain(1);
@@ -184,6 +249,35 @@ describe('stdin EOF with in-flight tools/call (#114)', () => {
       // left must be visible on stderr.
       expect(stderr).toContain('shutdown after 5000 ms');
       expect(stderr).toContain('1 call(s) still in flight; exiting 1');
+    },
+    CHILD_TIMEOUT_MS + 5000,
+  );
+
+  test(
+    'a multi-megabyte tools/call response arrives complete before the process exits',
+    async () => {
+      const large = makeLargeLogRepo();
+      const { code, responses, stderr } = await runPipedBatch({
+        repo: large,
+        call: { name: 'git_log_structured', arguments: { count: LARGE_LOG_COMMITS } },
+        // A client that is not draining instantly: with the old two-ticks
+        // flush this lost everything past the pipe buffer (measured: the
+        // response never parsed, exit code still 0).
+        readerDelayMs: 100,
+      });
+
+      // A truncated line would already have thrown in the harness's JSON.parse;
+      // these assertions pin the two things a partial read keeps intact.
+      const call = responses.find((response) => response.id === 3);
+      expect(call).toBeDefined();
+      expect(call!.result?.isError).not.toBe(true);
+
+      const text = call!.result?.content?.[0]?.text ?? '';
+      const bytes = Buffer.byteLength(text, 'utf8');
+      expect(bytes).toBeGreaterThanOrEqual(LARGE_PAYLOAD_MIN_BYTES);
+      expect(text.trimEnd().endsWith(PAYLOAD_END_MARKER)).toBe(true);
+      expect(stderr).not.toContain('may be truncated');
+      expect(code).toBe(0);
     },
     CHILD_TIMEOUT_MS + 5000,
   );
