@@ -104,8 +104,11 @@ export interface ToolPlan {
  */
 export const FAILURE_PREFIXES = [
   // Tool bodies: `Error: …`, `Error closing issue: …`, `Error computing …: …`,
-  // `Error parsing gh … output. Raw output: …` (src/tools/*).
-  'Error',
+  // `Error parsing gh … output. Raw output: …` (src/tools/*). Split by the
+  // separator that follows the word — a bare `Error` prefix would also match a
+  // success report that merely begins with the word (e.g. `Error handling…`).
+  'Error:',
+  'Error ',
   // Provider helpers: `Failed to list issues: …`, `Failed to get PR !7: …`.
   'Failed to ',
   // Backend resolution: `Could not determine Forgejo repository …` /

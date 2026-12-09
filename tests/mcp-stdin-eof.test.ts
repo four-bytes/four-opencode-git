@@ -172,7 +172,7 @@ describe('stdin EOF with in-flight tools/call (#114)', () => {
     async () => {
       // 8 s of git against a 5 s bound: the drain must give up and say so.
       const shim = installGitShim(8);
-      const { code, responses } = await runPipedBatch(repo, shim);
+      const { code, responses, stderr } = await runPipedBatch(repo, shim);
       const ids = responses.map((response) => response.id);
 
       expect(ids).toContain(1);
@@ -180,6 +180,10 @@ describe('stdin EOF with in-flight tools/call (#114)', () => {
       // The truncated call: no response, and the exit code must not claim success.
       expect(ids).not.toContain(3);
       expect(code).not.toBe(0);
+      // The exit code alone is not a diagnostic: the bound expiring with work
+      // left must be visible on stderr.
+      expect(stderr).toContain('shutdown after 5000 ms');
+      expect(stderr).toContain('1 call(s) still in flight; exiting 1');
     },
     CHILD_TIMEOUT_MS + 5000,
   );

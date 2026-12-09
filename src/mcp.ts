@@ -35,7 +35,7 @@ const defaultIO: CliIO = {
  * up (#114). The wait is bounded because the client that closed stdin is gone
  * and a wedged tool must not keep the process alive: 5 s is long enough for a
  * normal `git`/`gh` call to finish, and a call that outlives it is reported as a
- * truncated run (non-zero exit), never as success.
+ * truncated run (one stderr line plus a non-zero exit), never as success.
  */
 export const SHUTDOWN_GRACE_MS = 5000;
 
@@ -152,9 +152,19 @@ export async function main(argv: string[], io: CliIO = defaultIO): Promise<numbe
     shuttingDown = true;
     void (async () => {
       const outcome = await drainInFlight(built.inFlight);
+      // The exit code alone hides how much was lost; capture the count before
+      // closing the server so the diagnostic names the real backlog.
+      const pending = built.inFlight.size();
       await flushResponses();
       await built.server.close().catch(() => undefined);
-      // A truncated run must not look successful.
+      // A truncated run must not look successful, and the code alone is not a
+      // diagnostic: say that the grace bound expired and how much was running.
+      if (outcome === 'timeout') {
+        io.stderr(
+          `four-opencode-git-mcp: shutdown after ${SHUTDOWN_GRACE_MS} ms with ` +
+            `${pending} call(s) still in flight; exiting 1\n`,
+        );
+      }
       process.exit(outcome === 'timeout' ? 1 : code);
     })();
   };
