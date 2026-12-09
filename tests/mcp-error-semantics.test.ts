@@ -230,6 +230,44 @@ describe('mcp failure semantics (#114)', () => {
     expect(isFailureText('✓ Issue #3 closed\n⚠ Failed to post comment: boom')).toBe(false);
   });
 
+  /**
+   * The trade-off, stated instead of hidden: `Error ` is a prefix, not a
+   * sentence parser. A successful answer that merely *begins* with the word
+   * (`Error handling options are documented in docs/errors.md`) is classified as
+   * a failure. That is deliberate — the alternative is a verb list guessing at
+   * intent, which is exactly what this prefix list replaced. The enforceable
+   * rule is a contract on tool output: a success message must not begin with
+   * `Error `; a tool that emits one is fixed at the source, not here.
+   */
+  test('leading Error is a failure by contract, not a heuristic', async () => {
+    // Accepted collateral, not a bug in the list: the text begins with `Error `.
+    expect(isFailureText('Error handling options are documented in docs/errors.md')).toBe(true);
+
+    const conn = await connect(echoTool());
+    try {
+      for (const text of [
+        'Error handling options are documented in docs/errors.md',
+        'Error closing issue: 422 Unprocessable Entity',
+      ]) {
+        const result = await conn.client.callTool({ name: 'git_status', arguments: { text } });
+        expect({ text, isError: result.isError }).toEqual({ text, isError: true });
+      }
+
+      // The other side of the contract: the counter-examples from the verbatim
+      // test stay successful results.
+      for (const text of [
+        'PR #7 is already merged. Nothing to close.',
+        'Repository acme/widgets already exists.',
+        'No changes to show.',
+      ]) {
+        const result = await conn.client.callTool({ name: 'git_status', arguments: { text } });
+        expect({ text, isError: result.isError }).toEqual({ text, isError: undefined });
+      }
+    } finally {
+      await conn.close();
+    }
+  });
+
   test('toCallToolResult omits isError for a normal result and sets it on request', () => {
     expect(toCallToolResult('plain output')).toEqual({
       content: [{ type: 'text', text: 'plain output' }],

@@ -104,9 +104,12 @@ export interface ToolPlan {
  */
 export const FAILURE_PREFIXES = [
   // Tool bodies: `Error: …`, `Error closing issue: …`, `Error computing …: …`,
-  // `Error parsing gh … output. Raw output: …` (src/tools/*). Split by the
-  // separator that follows the word — a bare `Error` prefix would also match a
-  // success report that merely begins with the word (e.g. `Error handling…`).
+  // `Error parsing gh … output. Raw output: …` (src/tools/*). The split by the
+  // separator that follows the word is cosmetic, not protective: leading-text
+  // matching is a **contract**, not a heuristic. Text that means "failure"
+  // starts with one of these prefixes, and a *success* message must therefore
+  // not begin with `Error ` — a tool returning successful text that starts with
+  // `Error` is a defect to fix at its source, not a reason to weaken this list.
   'Error:',
   'Error ',
   // Provider helpers: `Failed to list issues: …`, `Failed to get PR !7: …`.
