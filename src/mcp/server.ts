@@ -22,6 +22,7 @@ import {
 } from '@modelcontextprotocol/sdk/types.js';
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js';
 import type { ToolDefinition } from '@opencode-ai/plugin';
+import pkg from '../../package.json' with { type: 'json' };
 import { buildToolMap, legacyToolsEnabled } from '../tool-registry';
 import {
   makeToolContext,
@@ -33,8 +34,15 @@ import {
 } from './adapter';
 
 export const SERVER_NAME = 'four-opencode-git';
-/** Keep in sync with `package.json` (`scripts/build.ts` does not inject it). */
-export const SERVER_VERSION = '0.8.1';
+/**
+ * Read from `package.json` instead of a hand-synced literal (#136).
+ *
+ * The JSON module is bundled inline: `dist/mcp.js` carries the object literal,
+ * so no `package.json` has to sit next to the bundle. A runtime file read would
+ * break as soon as the bundle is vendored into another repo (four-forge ships
+ * `server/mcp.js` without a package.json beside it).
+ */
+export const SERVER_VERSION = pkg.version;
 
 export interface McpServerOptions {
   /** Absolute workspace root — becomes every tool's `ctx.directory`. */
