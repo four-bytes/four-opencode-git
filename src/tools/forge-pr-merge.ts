@@ -14,12 +14,12 @@ export const forgePrMergeTool = tool({
     'Merge a PR on the current repo regardless of forge (default: squash + delete branch). Detects GitHub/Forgejo from the origin remote (override with `backend`); GitLab is not supported yet. Refuses when the PR is not open, conflicting, blocked, or has an open human review thread. GitHub supports only squash, merge or rebase.',
   args: {
     pr: tool.schema.number().describe('PR number to merge'),
-    method: tool.schema.enum(METHODS, 'Merge style (default: squash)').optional(),
+    method: tool.schema.enum(METHODS).describe('Merge style (default: squash)').optional(),
     title: tool.schema.string().optional().describe('Merge commit subject (default: PR title)'),
     message: tool.schema.string().optional().describe('Merge commit body (default: PR body, keeps "Closes #N")'),
     delete_branch: tool.schema.boolean().optional().describe('Delete the head branch after merging (default: true)'),
     repo: tool.schema.string().optional().describe('Repo in owner/repo format (overrides detection target)'),
-    backend: tool.schema.enum(['github', 'gitlab', 'forgejo'], 'Force a backend').optional(),
+    backend: tool.schema.enum(['github', 'gitlab', 'forgejo']).describe('Force a backend').optional(),
   },
   async execute(args, ctx) {
     const pr = args.pr as number;

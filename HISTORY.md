@@ -1,5 +1,13 @@
 # HISTORY — four-opencode-git
 
+## 0.8.3 — enum parameter descriptions (#135)
+- `tool.schema.enum(VALUES, 'text')` published no description: Zod 4 reads the second positional
+  argument as the zod *error message*, not as a description. 26 call sites (27 enum arguments, one
+  already `.describe()`) moved to `tool.schema.enum(VALUES).describe('text')` — text unchanged, now
+  visible in the JSON Schema.
+- New `tests/tool-description-completeness.test.ts` walks both registry profiles through the MCP
+  converter and names every argument property without a description (0 today).
+
 ## 0.8.2 — Apache-2.0 LICENSE file (#115)
 - Added the missing stock Apache-2.0 `LICENSE` (identical text to the other `four-*` repos).
 - README `## License` now links the file instead of only naming the license.

@@ -17,7 +17,7 @@ export const forgeLabelCreateTool = tool({
     color: tool.schema.string().describe('Label color: six hex digits without "#", e.g. "ff0000"'),
     description: tool.schema.string().optional().describe('Label description'),
     repo: tool.schema.string().optional().describe('Repo in owner/repo format (overrides detection target)'),
-    backend: tool.schema.enum(['github', 'gitlab', 'forgejo'], 'Force a backend').optional(),
+    backend: tool.schema.enum(['github', 'gitlab', 'forgejo']).describe('Force a backend').optional(),
   },
   async execute(args, ctx) {
     const name = (args.name as string)?.trim();

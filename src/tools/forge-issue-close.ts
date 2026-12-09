@@ -15,11 +15,12 @@ export const forgeIssueCloseTool = tool({
   args: {
     issue: tool.schema.number().describe('Issue number to close'),
     reason: tool.schema
-      .enum(REASONS, "Close reason (default: 'completed'); 'not_planned' maps to GitHub's \"not planned\"")
+      .enum(REASONS)
+      .describe("Close reason (default: 'completed'); 'not_planned' maps to GitHub's \"not planned\"")
       .optional(),
     comment: tool.schema.string().optional().describe('Optional comment to post on the issue'),
     repo: tool.schema.string().optional().describe('Repo in owner/repo format (overrides detection target)'),
-    backend: tool.schema.enum(['github', 'gitlab', 'forgejo'], 'Force a backend').optional(),
+    backend: tool.schema.enum(['github', 'gitlab', 'forgejo']).describe('Force a backend').optional(),
   },
   async execute(args, ctx) {
     const issue = args.issue as number;

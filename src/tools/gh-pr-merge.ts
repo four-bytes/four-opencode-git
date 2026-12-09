@@ -127,7 +127,7 @@ export const ghPrMergeTool = tool({
 
   args: {
     pr: tool.schema.number().describe('PR number to merge'),
-    method: tool.schema.enum(METHODS, 'Merge style (default: squash)').optional(),
+    method: tool.schema.enum(METHODS).describe('Merge style (default: squash)').optional(),
     title: tool.schema
       .string()
       .optional()

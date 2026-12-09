@@ -17,7 +17,7 @@ export const forgeIssueCreateTool = tool({
     labels: tool.schema.string().optional().describe('Comma-separated label names'),
     assignees: tool.schema.string().optional().describe('Comma-separated logins (GitHub only)'),
     repo: tool.schema.string().optional().describe('Repo in owner/repo format (overrides detection target)'),
-    backend: tool.schema.enum(['github', 'gitlab', 'forgejo'], 'Force a backend').optional(),
+    backend: tool.schema.enum(['github', 'gitlab', 'forgejo']).describe('Force a backend').optional(),
   },
   async execute(args, ctx) {
     const title = (args.title as string)?.trim();

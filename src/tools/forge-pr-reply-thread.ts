@@ -18,7 +18,7 @@ export const forgePrReplyThreadTool = tool({
       ),
     body: tool.schema.string().describe('Reply text (markdown)'),
     repo: tool.schema.string().optional().describe('Repo in owner/repo format (overrides detection target)'),
-    backend: tool.schema.enum(['github', 'gitlab', 'forgejo'], 'Force a backend').optional(),
+    backend: tool.schema.enum(['github', 'gitlab', 'forgejo']).describe('Force a backend').optional(),
   },
   async execute(args, ctx) {
     const pr = args.pr as number;
