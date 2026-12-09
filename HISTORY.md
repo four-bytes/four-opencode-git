@@ -1,5 +1,16 @@
 # HISTORY — four-opencode-git
 
+## 0.8.4 — MCP server version derived from package.json (#136)
+- `SERVER_VERSION` (`src/mcp/server.ts`) was a hand-synced literal, correct when introduced at 0.8.1 —
+  it then reported 0.8.1 for two releases (0.8.2 and 0.8.3). It is now `pkg.version` from a static
+  `import pkg from '../../package.json' with { type: 'json' }`; Bun bundles the JSON inline, so
+  `dist/mcp.js` needs no `package.json` next to it (four-forge vendors it as `server/mcp.js`).
+- `tsconfig.json`: `resolveJsonModule` for that import. The comment telling maintainers to keep
+  the constant in sync is gone with the constant.
+- New `tests/mcp-server-version.test.ts`: asserts `SERVER_VERSION === package.json.version`,
+  that `src/mcp/server.ts` holds no version literal, and that `dist/mcp.js` (rebuilt when stale)
+  carries the current version inline.
+
 ## 0.8.3 — enum parameter descriptions (#135)
 - `tool.schema.enum(VALUES, 'text')` published no description: Zod 4 reads the second positional
   argument as the zod *error message*, not as a description. 26 call sites (27 enum arguments, one
