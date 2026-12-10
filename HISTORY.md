@@ -10,6 +10,44 @@
   and replaces the raw value for git_* so both agree on relative paths.
 - Tests in `tests/mcp.test.ts`: schema on every tool, override, relative path, git_status, rejection.
 
+## 0.8.5 — MCP error semantics, readable --root, graceful stdin EOF (#114)
+- **Failures no longer look like success.** `tools/call` never set `isError`, and every tool body
+  catches its own exception and returns a string — so `Not a git repository.`, `Error: …` and
+  `Failed to list issues: …` reached the model as ordinary answers. A throw from a tool now becomes
+  a result with `isError: true` and the message as text (not a JSON-RPC error: clients expect a
+  result). Swallowed failures are recognised by `FAILURE_PREFIXES` in `src/mcp/server.ts`, one
+  explicit documented list measured from the real return statements in `src/tools/` and `src/lib/`
+  (each entry with a test: one loop over the list plus one verbatim string per entry, so the list is
+  measured against the tools instead of against itself). Empty answers (`No changes to show.`,
+  `No git history found`, `⚠` warning lines appended to a success) deliberately stay successful
+  results. The `pr_risk` early returns were the last gap: an empty `base`/`head` was returned as an
+  ordinary result, and every early return in `src/tools/pr-risk.ts` is now classified by what it
+  means (invalid input, unreadable range → failure; empty change set → result).
+  `toCallToolResult` now returns the SDK's `CallToolResult` type instead of a hand-rolled literal.
+- **`--root` must be readable and searchable.** `assertRoot` only `stat`-checked the path, so a
+  directory that existed but was unreadable started the server and degraded into "config missing" /
+  "not a git repository" on every call. `accessSync(root, R_OK | X_OK)` now runs in the same guard
+  and exits 2 before the transport opens.
+- **stdin EOF awaits in-flight calls.** The shutdown handler called `server.close()` and exited,
+  dropping every `tools/call` that was still running: with a piped batch both call responses never
+  arrived and the process exited 0. `InFlightTracker` counts running handlers; `drainInFlight`
+  awaits them with a bounded 5 s wait (`SHUTDOWN_GRACE_MS`), then closes and exits — 0 when
+  everything settled, 1 when the bound expired with work still pending. `flushResponses` no longer
+  guesses with event-loop ticks: it awaits a zero-length write callback on `process.stdout` (ordered
+  behind every queued response) and honours a `false` return with `'drain'`; because Bun resolves
+  that callback while bytes are still buffered, the success path sets `process.exitCode` and lets
+  the loop drain, with an unref'd 1 s watchdog (`STDOUT_FLUSH_MS`) that reports a blocked stdout as
+  a truncated run instead of hanging.
+- New `tests/mcp-error-semantics.test.ts` (throw → `isError`, every prefix → `isError`, verbatim
+  source strings incl. two counter-examples that must stay clean, empty answers stay clean,
+  drain/tracker behaviour) and `tests/mcp-stdin-eof.test.ts` (spawns `dist/mcp.js`, pipes
+  `initialize` + `tools/list` + a call that is still running when stdin closes → all three responses
+  and exit 0; a call beyond the bound → non-zero exit; a ~3.4 MB `git_log_structured` response read
+  by a 100 ms-slow client → byte length ≥ 256 KB and the trailing marker intact). `tests/mcp.test.ts`
+  grew the unreadable-root case (chmod 000, restored afterwards).
+- `four-forge` vendors `dist/mcp.js` as `server/mcp.js`; its copy is now one version behind and gets
+  resynced in its own wave — not touched here.
+
 ## 0.8.4 — MCP server version derived from package.json (#136)
 - `SERVER_VERSION` (`src/mcp/server.ts`) was a hand-synced literal, correct when introduced at 0.8.1 —
   it then reported 0.8.1 for two releases (0.8.2 and 0.8.3). It is now `pkg.version` from a static

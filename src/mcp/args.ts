@@ -9,7 +9,7 @@
  * usage errors (exit 2), matching the four-mcp CLI.
  */
 
-import { statSync } from 'node:fs';
+import { accessSync, constants, statSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { McpConfigError } from './adapter';
 
@@ -90,6 +90,13 @@ function fileSystemErrorCode(error: unknown): string | undefined {
  * `--root` is mandatory (SPIKE-s2 constraint 2): 30 of 34 tools read
  * `ctx.directory` with no per-call override, so starting without a root silently
  * answers from the client's cwd — the #82 defect. Refuse to start instead.
+ *
+ * A directory that merely *exists* is not enough (#114): it must also be
+ * searchable and readable (`R_OK | X_OK`). Without that check a chmod-000 root
+ * started the server and degraded into "config missing" / "not a git
+ * repository" on every call, which looks like a broken repo instead of a
+ * broken argument. Both checks run before the transport opens, so the failure
+ * is one exit-2 usage error.
  */
 export function assertRoot(value: string | undefined, cwd = process.cwd()): string {
   if (value === undefined || value.trim() === '') {
@@ -104,6 +111,9 @@ export function assertRoot(value: string | undefined, cwd = process.cwd()): stri
     if (!statSync(absolute).isDirectory()) {
       throw new UsageError(`--root ${absolute} is not a directory.`);
     }
+    // Search permission is what every `git -C <root>` / file read needs;
+    // read permission is what listing and blame need. Check both here.
+    accessSync(absolute, constants.R_OK | constants.X_OK);
   } catch (error) {
     if (error instanceof UsageError) throw error;
     const code = fileSystemErrorCode(error);

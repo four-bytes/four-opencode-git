@@ -7,7 +7,7 @@
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, chmodSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -442,6 +442,25 @@ describe('mcp cli', () => {
     expect(await main(['--root', join(repo, 'tracked.txt')], notADir.io)).toBe(2);
     expect(notADir.err.join('')).toContain('is not a directory');
   });
+
+  // #114: exists-but-unreadable was only `stat`-checked, so the server started
+  // and every call degraded into "config missing" / "not a git repository".
+  test.skipIf(process.getuid?.() === 0)(
+    'exits 2 when --root exists but cannot be read or searched',
+    async () => {
+      const locked = mkdtempSync(join(tmpdir(), 'four-git-mcp-locked-'));
+      chmodSync(locked, 0o000);
+      try {
+        const { io, out, err } = capture();
+        expect(await main(['--root', locked], io)).toBe(2);
+        expect(out.join('')).toBe('');
+        expect(err.join('')).toContain('permission denied');
+      } finally {
+        chmodSync(locked, 0o700);
+        rmSync(locked, { recursive: true, force: true });
+      }
+    },
+  );
 
   test('rejects unknown flags with exit 2', async () => {
     const { io, err } = capture();
