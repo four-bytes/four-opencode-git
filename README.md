@@ -33,9 +33,13 @@ their Zod → JSON-Schema conversion must share one `zod` instance, otherwise ev
 | `--list-tools` | Prints the tool list for the current mode and exits 0. |
 | `--help` | Usage, exit 0. |
 
-`--root` is a **default, not a sandbox**: `git_diff`, `git_status`,
-`git_log_structured` and `git_analyze` accept a per-call `directory` argument that
-overrides it — existing plugin behaviour, intentionally preserved here.
+`--root` is a **default, not a sandbox**: every tool accepts an optional per-call
+`directory` argument that overrides it (#112) — absolute, or relative to `--root`.
+Forge tools resolve backend and repo from that directory's origin remote, so one
+user-scope server serves every repo the agent works in. A `directory` that is not an
+existing directory is rejected with `-32602` before the tool runs. `git_diff`,
+`git_status`, `git_log_structured` and `git_analyze` keep their own `directory`
+argument; they receive the resolved absolute path.
 
 stdout carries JSON-RPC only in server mode; `--help` and `--list-tools` print their
 text to stdout and exit. Diagnostics go to stderr. `FOUR_GIT_LEGACY_TOOLS=1`

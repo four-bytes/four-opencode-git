@@ -1,5 +1,15 @@
 # HISTORY — four-opencode-git
 
+## 0.9.0 — MCP: per-call `directory` on every tool (#112)
+- Over MCP every tool ran against the fixed `--root`; forge_* tools resolve backend and repo from
+  the origin remote of `ctx.directory`, so a user-scope server always targeted one repo.
+- `withDirectoryArg` (`src/mcp/adapter.ts`) adds an optional `directory` property to every listed
+  tool's input schema; tools that already declare one (git_*) keep theirs.
+- `resolveCallDirectory` resolves it against `--root`, rejects a non-directory with `-32602` before
+  the tool runs, and falls back to `--root` when omitted. The resolved path becomes `ctx.directory`
+  and replaces the raw value for git_* so both agree on relative paths.
+- Tests in `tests/mcp.test.ts`: schema on every tool, override, relative path, git_status, rejection.
+
 ## 0.8.4 — MCP server version derived from package.json (#136)
 - `SERVER_VERSION` (`src/mcp/server.ts`) was a hand-synced literal, correct when introduced at 0.8.1 —
   it then reported 0.8.1 for two releases (0.8.2 and 0.8.3). It is now `pkg.version` from a static
