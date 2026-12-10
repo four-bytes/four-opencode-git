@@ -9,6 +9,31 @@
   the tool runs, and falls back to `--root` when omitted. The resolved path becomes `ctx.directory`
   and replaces the raw value for git_* so both agree on relative paths.
 - Tests in `tests/mcp.test.ts`: schema on every tool, override, relative path, git_status, rejection.
+## 0.9.1 — shutdown bound caps the process; tests cannot run against a stale bundle (#148)
+- **The shutdown bound now caps the process, not just the exit code.** On the drain-timeout path
+  `src/mcp.ts` only set `process.exitCode`, so the live handle a wedged `tools/call` owns kept the
+  process alive past `SHUTDOWN_GRACE_MS` (5 s). After the best-effort flush the timeout path now
+  arms an unref'd `FORCED_EXIT_MS` (300 ms) timer that calls `process.exit(1)`. It is armed on the
+  timeout path only: the success path still sets `process.exitCode`, because `process.exit()` there
+  truncates stdout at 128 KiB (measured). `main()` takes an optional `MainOptions` (registry,
+  `graceMs`, `forceExitMs`, `rootFs`) so the bundled code can be exercised with a wedged tool.
+- **The EOF tests rebuild from a walk, not a hand-kept list.** `ensureBundle()` in
+  `tests/mcp-stdin-eof.test.ts` omitted `src/tool-registry.ts` (imported by `src/mcp/server.ts`), so
+  a change there ran against a stale `dist/mcp.js`. The input set is now every `src/**/*.ts` plus
+  `package.json` and `scripts/build.ts`, derived by walking; tests pin the walk and the repo set.
+- **The `--root` permission case no longer skips silently under root.** `assertRoot` takes an
+  injectable filesystem accessor, so the denied path is tested unconditionally through the CLI; one
+  real-chmod test stays and prints an explicit skip message when it cannot run as root.
+- **The EOF harness clears its watchdog.** The 20 s `CHILD_TIMEOUT_MS` timer is cleared in a
+  `finally`, so a successful batch no longer keeps the test process alive for the rest of its budget.
+- **Comments corrected in `src/mcp/args.ts`:** `R_OK` is about reading `.git` metadata and config
+  files *beneath* the root (the root is never listed), and the `accessSync` real-ID vs. config-read
+  effective-ID divergence is now stated with the reason it is acceptable (no setuid binary; the
+  probe is a startup courtesy, not an authorization boundary).
+- New `tests/fixtures/mcp-never-settling.ts` (the real `main`, a tool that never settles and holds a
+  live handle, no abort signal) and a test that proves the process ends within bound + force window,
+  exit 1, with the stderr diagnostic. Deliberately removing the forced exit makes it hang — the old
+  8 s test only passed because the tool's own 30 s `AbortSignal.timeout` was still ahead.
 
 ## 0.8.5 — MCP error semantics, readable --root, graceful stdin EOF (#114)
 - **Failures no longer look like success.** `tools/call` never set `isError`, and every tool body
@@ -17,8 +42,9 @@
   a result with `isError: true` and the message as text (not a JSON-RPC error: clients expect a
   result). Swallowed failures are recognised by `FAILURE_PREFIXES` in `src/mcp/server.ts`, one
   explicit documented list measured from the real return statements in `src/tools/` and `src/lib/`
-  (each entry with a test: one loop over the list plus one verbatim string per entry, so the list is
-  measured against the tools instead of against itself). Empty answers (`No changes to show.`,
+  (each prefix is tied to a test — the verbatim cases cite their `file:line`, while the catch-alls
+  `Error:`/`Error ` cover many sites and cite none — so the list is measured against the tools
+  instead of against itself). Empty answers (`No changes to show.`,
   `No git history found`, `⚠` warning lines appended to a success) deliberately stay successful
   results. The `pr_risk` early returns were the last gap: an empty `base`/`head` was returned as an
   ordinary result, and every early return in `src/tools/pr-risk.ts` is now classified by what it

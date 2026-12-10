@@ -80,6 +80,18 @@ export function parseArgs(argv: string[]): McpArgs {
   return { root, readOnly, listTools, help };
 }
 
+/**
+ * The two filesystem probes `assertRoot` needs, injectable so the
+ * permission-denied path is testable without `chmod` (which is a no-op for
+ * root, and that is why the old root test skipped silently — #148).
+ */
+export interface RootFs {
+  statSync(path: string): { isDirectory(): boolean };
+  accessSync(path: string, mode: number): void;
+}
+
+const realRootFs: RootFs = { statSync, accessSync };
+
 function fileSystemErrorCode(error: unknown): string | undefined {
   if (typeof error !== 'object' || error === null || !('code' in error)) return undefined;
   const code = (error as { code?: unknown }).code;
@@ -92,13 +104,17 @@ function fileSystemErrorCode(error: unknown): string | undefined {
  * answers from the client's cwd — the #82 defect. Refuse to start instead.
  *
  * A directory that merely *exists* is not enough (#114): it must also be
- * searchable and readable (`R_OK | X_OK`). Without that check a chmod-000 root
- * started the server and degraded into "config missing" / "not a git
- * repository" on every call, which looks like a broken repo instead of a
- * broken argument. Both checks run before the transport opens, so the failure
- * is one exit-2 usage error.
+ * searchable and readable. Without that check a chmod-000 root started the
+ * server and degraded into "config missing" / "not a git repository" on every
+ * call, which looks like a broken repo instead of a broken argument. Both
+ * checks run before the transport opens, so the failure is one exit-2 usage
+ * error.
  */
-export function assertRoot(value: string | undefined, cwd = process.cwd()): string {
+export function assertRoot(
+  value: string | undefined,
+  cwd = process.cwd(),
+  fs: RootFs = realRootFs,
+): string {
   if (value === undefined || value.trim() === '') {
     throw new UsageError(
       '--root is required: the server must own the repository directory it reports on.\n' +
@@ -108,12 +124,25 @@ export function assertRoot(value: string | undefined, cwd = process.cwd()): stri
 
   const absolute = resolve(cwd, value);
   try {
-    if (!statSync(absolute).isDirectory()) {
+    if (!fs.statSync(absolute).isDirectory()) {
       throw new UsageError(`--root ${absolute} is not a directory.`);
     }
-    // Search permission is what every `git -C <root>` / file read needs;
-    // read permission is what listing and blame need. Check both here.
-    accessSync(absolute, constants.R_OK | constants.X_OK);
+    // Why both bits, and why on the root itself (#148): `X_OK` is traversal —
+    // every `git -C <root>` and every `stat` of `.git/HEAD` needs it. `R_OK` is
+    // reading what the server reads *beneath* the root: `.git` metadata and the
+    // config files (`.git/config`, forge/remote config) it opens per call. The
+    // root directory is never listed, so `R_OK` is not about listing. Without a
+    // read bit, `git` can still be entered but every metadata read fails, which
+    // is the "not a git repository" degradation this guard is meant to prevent.
+    //
+    // `accessSync` is evaluated with the *real* UID/GID, while the later
+    // `readFileSync`/`git` reads run with the *effective* IDs. The two differ
+    // only for a setuid/setgid binary, and this CLI is neither; the probe is a
+    // startup courtesy that turns a broken argument into one exit-2 message, not
+    // an authorization boundary, so the divergence is acceptable. Making the
+    // probe effective-ID based would require `process.seteuid` juggling for no
+    // gain (#148).
+    fs.accessSync(absolute, constants.R_OK | constants.X_OK);
   } catch (error) {
     if (error instanceof UsageError) throw error;
     const code = fileSystemErrorCode(error);
