@@ -9,6 +9,7 @@
   the tool runs, and falls back to `--root` when omitted. The resolved path becomes `ctx.directory`
   and replaces the raw value for git_* so both agree on relative paths.
 - Tests in `tests/mcp.test.ts`: schema on every tool, override, relative path, git_status, rejection.
+
 ## 0.9.1 — shutdown bound caps the process; tests cannot run against a stale bundle (#148)
 - **The shutdown bound now caps the process, not just the exit code.** On the drain-timeout path
   `src/mcp.ts` only set `process.exitCode`, so the live handle a wedged `tools/call` owns kept the
