@@ -14,6 +14,8 @@
  * the tool modules' `@opencode-ai/plugin` instance.
  */
 
+import { statSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { tool } from '@opencode-ai/plugin';
 import type { ToolContext, ToolDefinition, ToolResult } from '@opencode-ai/plugin';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
@@ -99,11 +101,66 @@ export function toCallToolResult(
   return mapped;
 }
 
+/** Name of the per-call working-directory argument every MCP tool accepts (#112). */
+export const DIRECTORY_ARG = 'directory';
+
+const DIRECTORY_DESCRIPTION =
+  'Repository to run in — absolute, or relative to the server --root (default: --root). ' +
+  'Forge tools resolve backend and repo from its origin remote.';
+
 /**
- * Builds the `ctx` the 34 tools expect. There is no `ctx.directory` over MCP
- * (SPIKE-s2 §4.3: 30 of 34 tools have no `directory` argument at all), so the
- * server's `--root` is the only source — `v1ToolContext`
- * (`src/lib/v2-adapter.ts:106`) is reused as-is with a synthetic V2 context.
+ * Adds the optional `directory` argument to a tool's MCP input schema (#112).
+ *
+ * Over MCP there is no client-supplied `ctx.directory`, so without this every
+ * tool would be pinned to `--root`. Tools that already declare `directory`
+ * (git_*) keep their own property and description; the injected one is never
+ * listed in `required`.
+ */
+export function withDirectoryArg(schema: Record<string, unknown>): Record<string, unknown> {
+  const properties = (schema.properties as Record<string, unknown> | undefined) ?? {};
+  if (DIRECTORY_ARG in properties) return schema;
+  return {
+    ...schema,
+    properties: {
+      ...properties,
+      [DIRECTORY_ARG]: { type: 'string', description: DIRECTORY_DESCRIPTION },
+    },
+  };
+}
+
+/**
+ * Resolves the per-call `directory` argument against `--root` (#112).
+ *
+ * Returns `root` when the argument is absent or empty. A value that is not an
+ * existing directory throws — the server maps that to `-32602` before the tool
+ * runs, so a typo never silently falls back to the wrong repository. `--root`
+ * stays a default, not a sandbox (same semantics as the git_* tools before).
+ */
+export function resolveCallDirectory(root: string, rawArguments: unknown): string {
+  const value =
+    rawArguments !== null && typeof rawArguments === 'object'
+      ? (rawArguments as Record<string, unknown>)[DIRECTORY_ARG]
+      : undefined;
+  if (value === undefined || value === null || value === '') return root;
+  if (typeof value !== 'string') throw new Error(`${DIRECTORY_ARG} must be a string`);
+
+  const directory = resolve(root, value);
+  let isDirectory = false;
+  try {
+    isDirectory = statSync(directory).isDirectory();
+  } catch {
+    isDirectory = false;
+  }
+  if (!isDirectory) throw new Error(`${DIRECTORY_ARG} is not an existing directory: ${directory}`);
+  return directory;
+}
+
+/**
+ * Builds the `ctx` the 34 tools expect. There is no client-supplied
+ * `ctx.directory` over MCP, so the server passes the per-call `directory`
+ * argument resolved by `resolveCallDirectory`, falling back to `--root` —
+ * `v1ToolContext` (`src/lib/v2-adapter.ts:106`) is reused as-is with a
+ * synthetic V2 context.
  */
 export function makeToolContext(root: string, signal?: AbortSignal): ToolContext {
   const context: V2ExecuteContext = {

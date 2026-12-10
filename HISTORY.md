@@ -1,5 +1,15 @@
 # HISTORY — four-opencode-git
 
+## 0.9.0 — MCP: per-call `directory` on every tool (#112)
+- Over MCP every tool ran against the fixed `--root`; forge_* tools resolve backend and repo from
+  the origin remote of `ctx.directory`, so a user-scope server always targeted one repo.
+- `withDirectoryArg` (`src/mcp/adapter.ts`) adds an optional `directory` property to every listed
+  tool's input schema; tools that already declare one (git_*) keep theirs.
+- `resolveCallDirectory` resolves it against `--root`, rejects a non-directory with `-32602` before
+  the tool runs, and falls back to `--root` when omitted. The resolved path becomes `ctx.directory`
+  and replaces the raw value for git_* so both agree on relative paths.
+- Tests in `tests/mcp.test.ts`: schema on every tool, override, relative path, git_status, rejection.
+
 ## 0.8.5 — MCP error semantics, readable --root, graceful stdin EOF (#114)
 - **Failures no longer look like success.** `tools/call` never set `isError`, and every tool body
   catches its own exception and returns a string — so `Not a git repository.`, `Error: …` and

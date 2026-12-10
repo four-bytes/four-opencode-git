@@ -25,12 +25,15 @@ import type { ToolDefinition, ToolResult } from '@opencode-ai/plugin';
 import pkg from '../../package.json' with { type: 'json' };
 import { buildToolMap, legacyToolsEnabled } from '../tool-registry';
 import {
+  DIRECTORY_ARG,
   makeToolContext,
   parseToolInput,
+  resolveCallDirectory,
   selectTools,
   toCallToolResult,
   toInputSchema,
   toolAccess,
+  withDirectoryArg,
 } from './adapter';
 
 export const SERVER_NAME = 'four-opencode-git';
@@ -228,7 +231,7 @@ export function buildMcpServer(options: McpServerOptions): BuiltMcpServer {
   const listedTools: Tool[] = registered.map(([name, definition]) => ({
     name,
     description: definition.description,
-    inputSchema: toInputSchema(definition) as Tool['inputSchema'],
+    inputSchema: withDirectoryArg(toInputSchema(definition)) as Tool['inputSchema'],
   }));
 
   const server = new Server(
@@ -253,8 +256,21 @@ export function buildMcpServer(options: McpServerOptions): BuiltMcpServer {
     }
 
     let input: Parameters<typeof definition.execute>[0];
+    let directory: string;
     try {
-      input = parseToolInput(definition, request.params.arguments);
+      const rawArguments = request.params.arguments;
+      directory = resolveCallDirectory(options.root, rawArguments);
+      // git_* declare `directory` themselves and resolve it against the process
+      // cwd; hand them the already-resolved absolute path so both agree (#112).
+      // Tools without the argument drop it in the Zod parse.
+      // Rewrite whenever a value was supplied — also when it resolves to --root
+      // (".", "sub/..") — so a raw relative string never reaches the tool.
+      const supplied = rawArguments?.[DIRECTORY_ARG];
+      const callArguments =
+        typeof supplied === 'string' && supplied !== ''
+          ? { ...rawArguments, [DIRECTORY_ARG]: directory }
+          : rawArguments;
+      input = parseToolInput(definition, callArguments);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       throw new McpError(ErrorCode.InvalidParams, `Invalid arguments for ${name}: ${message}`);
@@ -262,7 +278,7 @@ export function buildMcpServer(options: McpServerOptions): BuiltMcpServer {
 
     let result: ToolResult;
     try {
-      result = await definition.execute(input, makeToolContext(options.root, signal));
+      result = await definition.execute(input, makeToolContext(directory, signal));
     } catch (error) {
       // A throw must become a *result* with isError, not a JSON-RPC error:
       // clients surface the former to the model as a failed tool call and would

@@ -20,7 +20,9 @@ import {
   selectTools,
   toCallToolResult,
   toInputSchema,
+  withDirectoryArg,
 } from '../src/mcp/adapter';
+import { tool } from '@opencode-ai/plugin';
 import { main } from '../src/mcp';
 import { buildMcpServer } from '../src/mcp/server';
 
@@ -251,6 +253,162 @@ describe('mcp server over an in-memory transport', () => {
       await expect(
         conn.client.callTool({ name: 'git_diff', arguments: { staged: 'not-a-boolean' } }),
       ).rejects.toThrow(/Invalid arguments for git_diff/);
+    } finally {
+      await conn.close();
+    }
+  });
+});
+
+describe('per-call directory argument (#112)', () => {
+  let other: string;
+  const seen: string[] = [];
+
+  // Stand-in for a forge_* tool: no `directory` arg of its own, echoes ctx.directory.
+  const echoTool = tool({
+    description: 'echo ctx.directory',
+    args: { issue: tool.schema.number().optional() },
+    async execute(_args, ctx) {
+      seen.push(ctx.directory);
+      return ctx.directory;
+    },
+  });
+
+  async function connectEcho() {
+    const built = buildMcpServer({
+      root: repo,
+      readOnly: true,
+      registry: { forge_issue_get: echoTool, git_status: gitStatusTool },
+    });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await built.server.connect(serverTransport);
+    const client = new Client({ name: 'four-git-mcp-test', version: '0.0.0' });
+    await client.connect(clientTransport);
+    return {
+      client,
+      async close() {
+        await client.close();
+        await built.server.close();
+      },
+    };
+  }
+
+  function text(result: unknown): string {
+    return ((result as { content: { text: string }[] }).content[0]!).text;
+  }
+
+  beforeAll(() => {
+    other = makeRepo();
+  });
+
+  afterAll(() => {
+    rmSync(other, { recursive: true, force: true });
+  });
+
+  test('withDirectoryArg adds an optional directory and keeps an existing one', () => {
+    const injected = withDirectoryArg({ type: 'object', properties: {}, required: [] }) as {
+      properties: Record<string, { type?: string }>;
+      required: string[];
+    };
+    expect(injected.properties.directory?.type).toBe('string');
+    expect(injected.required).not.toContain('directory');
+
+    const own = toInputSchema(gitStatusTool);
+    expect(withDirectoryArg(own)).toBe(own);
+  });
+
+  test('every listed tool carries an optional directory argument', async () => {
+    const conn = await connect({ root: repo, readOnly: false });
+    try {
+      const { tools } = await conn.client.listTools();
+      for (const listed of tools) {
+        expect(Object.keys(listed.inputSchema.properties ?? {})).toContain('directory');
+        expect(listed.inputSchema.required ?? []).not.toContain('directory');
+      }
+    } finally {
+      await conn.close();
+    }
+  });
+
+  test('directory overrides --root for a tool without its own directory arg', async () => {
+    const conn = await connectEcho();
+    try {
+      expect(text(await conn.client.callTool({ name: 'forge_issue_get', arguments: {} }))).toBe(repo);
+      expect(
+        text(
+          await conn.client.callTool({ name: 'forge_issue_get', arguments: { directory: other } }),
+        ),
+      ).toBe(other);
+    } finally {
+      await conn.close();
+    }
+  });
+
+  test('a relative directory resolves against --root', async () => {
+    const conn = await connectEcho();
+    try {
+      const relative = join('..', basename(other));
+      const result = await conn.client.callTool({
+        name: 'forge_issue_get',
+        arguments: { directory: relative },
+      });
+      expect(text(result)).toBe(other);
+    } finally {
+      await conn.close();
+    }
+  });
+
+  test('a tool with its own directory arg receives the resolved absolute path', async () => {
+    // Stand-in for git_*: declares `directory` itself. No real git call, so the
+    // suite-wide git mocks of other test files cannot leak into this assertion.
+    const ownDirTool = tool({
+      description: 'echo args.directory and ctx.directory',
+      args: { directory: tool.schema.string().optional() },
+      async execute(args, ctx) {
+        return `${String(args.directory)}|${ctx.directory}`;
+      },
+    });
+    const built = buildMcpServer({
+      root: repo,
+      readOnly: true,
+      registry: { git_status: ownDirTool },
+    });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await built.server.connect(serverTransport);
+    const client = new Client({ name: 'four-git-mcp-test', version: '0.0.0' });
+    await client.connect(clientTransport);
+    try {
+      const result = await client.callTool({
+        name: 'git_status',
+        arguments: { directory: join('..', basename(other)) },
+      });
+      expect(text(result)).toBe(`${other}|${other}`);
+
+      // Resolves to --root itself: still rewritten, never passed through raw.
+      const dot = await client.callTool({ name: 'git_status', arguments: { directory: '.' } });
+      expect(text(dot)).toBe(`${repo}|${repo}`);
+    } finally {
+      await client.close();
+      await built.server.close();
+    }
+  });
+
+  test('a non-existent directory is rejected before the tool runs', async () => {
+    const conn = await connectEcho();
+    const before = seen.length;
+    try {
+      await expect(
+        conn.client.callTool({
+          name: 'forge_issue_get',
+          arguments: { directory: join(repo, 'nope') },
+        }),
+      ).rejects.toThrow(/not an existing directory/);
+      await expect(
+        conn.client.callTool({
+          name: 'forge_issue_get',
+          arguments: { directory: join(repo, 'tracked.txt') },
+        }),
+      ).rejects.toThrow(/not an existing directory/);
+      expect(seen.length).toBe(before);
     } finally {
       await conn.close();
     }
