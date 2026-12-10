@@ -17,9 +17,11 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { tool } from '@opencode-ai/plugin';
 import type { ToolDefinition } from '@opencode-ai/plugin';
 import {
+  armForcedExit,
   awaitFlush,
   drainInFlight,
   flushResponses,
+  FORCED_EXIT_MS,
   needsDrainWatchdog,
   STDOUT_FLUSH_MS,
 } from '../src/mcp';
@@ -315,6 +317,33 @@ describe('mcp shutdown drain (#114)', () => {
 
     expect(await drainInFlight(tracker, 20)).toBe('timeout');
     expect(tracker.size()).toBe(1);
+  });
+
+  // #148: the bound chose an exit code but did not end the process; the forced
+  // exit is the piece that actually caps it, so its contract is pinned here:
+  // one timer, the force window, exit 1 — and nothing fires before it.
+  test('armForcedExit arms one timer that exits 1', () => {
+    const { arm, armed } = recordingArmer();
+    const codes: number[] = [];
+
+    armForcedExit({ exit: (code) => void codes.push(code), arm });
+
+    expect(armed).toHaveLength(1);
+    expect(armed[0]!.ms).toBe(FORCED_EXIT_MS);
+    expect(codes).toEqual([]);
+    armed[0]!.fire();
+    expect(codes).toEqual([1]);
+  });
+
+  test('armForcedExit honours a caller-supplied force window', () => {
+    const { arm, armed } = recordingArmer();
+    const codes: number[] = [];
+
+    armForcedExit({ ms: 25, exit: (code) => void codes.push(code), arm });
+
+    expect(armed[0]!.ms).toBe(25);
+    armed[0]!.fire();
+    expect(codes).toEqual([1]);
   });
 
   test('a call that starts while draining is awaited as well', async () => {

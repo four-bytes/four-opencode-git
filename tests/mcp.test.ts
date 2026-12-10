@@ -24,6 +24,7 @@ import {
 } from '../src/mcp/adapter';
 import { tool } from '@opencode-ai/plugin';
 import { main } from '../src/mcp';
+import type { RootFs } from '../src/mcp/args';
 import { buildMcpServer } from '../src/mcp/server';
 
 function git(cwd: string, ...args: string[]): void {
@@ -445,22 +446,51 @@ describe('mcp cli', () => {
 
   // #114: exists-but-unreadable was only `stat`-checked, so the server started
   // and every call degraded into "config missing" / "not a git repository".
-  test.skipIf(process.getuid?.() === 0)(
-    'exits 2 when --root exists but cannot be read or searched',
-    async () => {
-      const locked = mkdtempSync(join(tmpdir(), 'four-git-mcp-locked-'));
-      chmodSync(locked, 0o000);
-      try {
-        const { io, out, err } = capture();
-        expect(await main(['--root', locked], io)).toBe(2);
-        expect(out.join('')).toBe('');
-        expect(err.join('')).toContain('permission denied');
-      } finally {
-        chmodSync(locked, 0o700);
-        rmSync(locked, { recursive: true, force: true });
-      }
-    },
-  );
+  //
+  // #148: the permission case used `test.skipIf(getuid() === 0)` and vanished
+  // without a word under root. It is now unconditional: `assertRoot` takes the
+  // filesystem accessor, so the denied path is exercised with a fake and the
+  // CLI-level exit-2 contract is always covered.
+  test('exits 2 when --root exists but cannot be read or searched', async () => {
+    const denied: RootFs = {
+      statSync: () => ({ isDirectory: () => true }),
+      accessSync: () => {
+        const error = new Error('EACCES: permission denied') as NodeJS.ErrnoException;
+        error.code = 'EACCES';
+        throw error;
+      },
+    };
+    const { io, out, err } = capture();
+    expect(await main(['--root', join(repo, 'locked')], io, { rootFs: denied })).toBe(2);
+    expect(out.join('')).toBe('');
+    expect(err.join('')).toContain('permission denied');
+    expect(err.join('')).toContain('cannot be accessed');
+  });
+
+  // One real-filesystem check stays: the fake above pins the mapping, this one
+  // pins that a real chmod-000 directory actually fails the same way. It cannot
+  // run as root (root bypasses the mode bits), and it *says so* instead of
+  // skipping silently (#148).
+  test('exits 2 for a real unreadable directory (skipped with a message as root)', async () => {
+    if (typeof process.getuid === 'function' && process.getuid() === 0) {
+      console.warn(
+        '[skip] running as root: chmod 000 does not deny access; ' +
+          'the injected-accessor test above keeps this path covered',
+      );
+      return;
+    }
+    const locked = mkdtempSync(join(tmpdir(), 'four-git-mcp-locked-'));
+    chmodSync(locked, 0o000);
+    try {
+      const { io, out, err } = capture();
+      expect(await main(['--root', locked], io)).toBe(2);
+      expect(out.join('')).toBe('');
+      expect(err.join('')).toContain('permission denied');
+    } finally {
+      chmodSync(locked, 0o700);
+      rmSync(locked, { recursive: true, force: true });
+    }
+  });
 
   test('rejects unknown flags with exit 2', async () => {
     const { io, err } = capture();
