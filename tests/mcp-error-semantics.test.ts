@@ -373,16 +373,16 @@ function controlledStdout(options: { accepted: boolean }): {
   };
 }
 
-/** Records every arming so a test can assert both the count and the cancel. */
+/** Records every arming so a test can assert the count, the bound and the cancel. */
 function recordingArmer(): {
   arm: WatchdogArmer;
-  armed: { cancelled: boolean; fire: () => void }[];
+  armed: { cancelled: boolean; ms: number; fire: () => void }[];
 } {
-  const armed: { cancelled: boolean; fire: () => void }[] = [];
+  const armed: { cancelled: boolean; ms: number; fire: () => void }[] = [];
   return {
     armed,
-    arm: (onBound): Watchdog => {
-      const entry = { cancelled: false, fire: onBound };
+    arm: (onBound, ms): Watchdog => {
+      const entry = { cancelled: false, ms, fire: onBound };
       armed.push(entry);
       return { cancel: () => void (entry.cancelled = true) };
     },
@@ -447,21 +447,38 @@ describe('mcp stdout flush (#114)', () => {
     expect(fired).toBe(false);
   });
 
-  test('awaitFlush cancels the watchdog when the bound path is taken', async () => {
+  test('awaitFlush reports through onBound when the bound path is taken', async () => {
     const stdout = controlledStdout({ accepted: false });
     const { arm, armed } = recordingArmer();
+    let fired = 0;
 
-    // The callback never fires and 'drain' never arrives: the bound decides.
+    // The flush keeps its own timer (long enough not to win) while the watchdog
+    // is a recorded fake: the bound path is fired by the test, not by a race.
     const watched = awaitFlush({
-      flush: flushResponses(20, stdout.stream),
-      onBound: () => undefined,
+      flush: flushResponses(50, stdout.stream),
+      onBound: () => void (fired += 1),
       arm,
       boundMs: 20,
     });
 
+    expect(armed).toHaveLength(1);
+    expect(armed[0]!.ms).toBe(20);
+    expect(stdout.drainListeners()).toBe(1);
+
+    // Bound path: the drain outlived the watchdog, so the *caller's* report has
+    // to run — this is what a broken wiring (a stub callback) would skip.
+    armed[0]!.fire();
+    expect(fired).toBe(1);
+    // The flush is still pending, so the report is not on the success path and
+    // the watchdog must not be cancelled early.
+    expect(stdout.drainListeners()).toBe(1);
+    expect(armed[0]!.cancelled).toBe(false);
+
+    // Once the bound expires, the watchdog is released with the flush.
     expect(await watched).toEqual({ outcome: 'timeout' });
     expect(armed[0]!.cancelled).toBe(true);
     expect(stdout.drainListeners()).toBe(0);
+    expect(fired).toBe(1);
   });
 
   // Requirement of the write-callback path: the bound is what keeps a broken
