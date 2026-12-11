@@ -1,13 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2025-2026 Four Bytes
 
-import { describe, it, expect, mock, beforeEach, afterEach } from 'bun:test';
+import { describe, it, expect, mock, beforeEach, afterEach, afterAll } from 'bun:test';
 import { tmpdir } from 'node:os';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 // Mock runGit to return controlled git log and blame output
 const runGitMock = mock();
+
+// The mock below is process-wide in Bun: keep a copy of the real module and put
+// it back after this file, or later test files get the fixture output (#118).
+const realGitUtils = { ...require('../src/lib/git-utils') };
+afterAll(() => {
+  mock.module('../src/lib/git-utils', () => realGitUtils);
+});
 
 mock.module('../src/lib/git-utils', () => {
   const real = require('../src/lib/git-utils');
