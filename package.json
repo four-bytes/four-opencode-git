@@ -19,7 +19,7 @@
     "lint:ts": "tsc --noEmit"
   },
   "dependencies": {
-    "@four-bytes/opencode-plugin-lib": "github:four-bytes/four-opencode-plugin-lib#v0.16.0",
+    "@four-bytes/opencode-plugin-lib": "github:four-bytes/four-opencode-plugin-lib#v0.17.0",
     "@modelcontextprotocol/sdk": "1.32.2",
     "@opencode-ai/plugin": "1.15.13",
     "@opencode/plugin": "2.4.3"
