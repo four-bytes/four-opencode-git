@@ -7,7 +7,15 @@ import { currentBranch, git, gitError, inProgressReason, short } from '../lib/gi
 import { logDebugEvent } from '../lib/debug-logger';
 
 /** Co-author trailers and tool signatures: never written by this tool, refused in a message. */
-const SIGNATURE = /^\s*(?:co-authored-by\s*:|generated (?:with|by)\b)|🤖/im;
+const CO_AUTHOR = /^\s*co-authored-by\s*:/im;
+/** A "Generated with/by …" signature counts only in the trailer block (last paragraph). */
+const GENERATED = /^\s*generated (?:with|by)\b/im;
+
+function hasSignature(message: string): boolean {
+  if (CO_AUTHOR.test(message) || message.includes('🤖')) return true;
+  const paragraphs = message.trim().split(/\n\s*\n/);
+  return paragraphs.length > 1 && GENERATED.test(paragraphs[paragraphs.length - 1]!);
+}
 
 /** `git show --numstat` lines (`added<TAB>deleted<TAB>path`, `-` for binary) → `2 file(s), +10 -2`. */
 function numstat(out: string): string {
@@ -35,10 +43,13 @@ export const gitCommitTool = tool({
   async execute(args, ctx) {
     const cwd = ctx.directory;
     const message = String(args.message ?? '').trim();
-    const paths = ((args.paths as string[] | undefined) ?? []).map((p) => String(p).trim()).filter((p) => p !== '');
+    // Paths are taken as given (a name may start or end with a space); an empty one is an error,
+    // never dropped: dropping the last one would fall through to committing whatever is staged.
+    const paths = ((args.paths as string[] | undefined) ?? []).map((p) => String(p));
+    if (paths.some((p) => p.trim() === '')) return '✗ git_commit: empty entry in paths';
     const all = args.all === true;
     if (message === '') return '✗ git_commit: empty message';
-    if (SIGNATURE.test(message)) return '✗ git_commit: message carries a co-author or tool signature — remove it';
+    if (hasSignature(message)) return '✗ git_commit: message carries a co-author or tool signature — remove it';
     if (all && paths.length > 0) return '✗ git_commit: give paths or all, not both';
 
     const branch = await currentBranch(cwd);
@@ -53,10 +64,13 @@ export const gitCommitTool = tool({
     logDebugEvent('git_commit.start', { branch, paths: paths.length, all });
     let commitArgs: string[];
     if (paths.length > 0) {
-      const added = await git(['add', '--all', '--', ...paths], cwd);
+      // --literal-pathspecs: `:(exclude)x` or `*` is a file name here, never pathspec magic.
+      const added = await git(['--literal-pathspecs', 'add', '--all', '--', ...paths], cwd);
       if (!added.ok) return `✗ git_commit ${branch}: ${gitError(added)}`;
-      if ((await git(['diff', '--cached', '--quiet', '--', ...paths], cwd)).ok) return `✗ git_commit ${branch}: nothing to commit`;
-      commitArgs = ['commit', '--quiet', `--message=${message}`, '--only', '--', ...paths];
+      if ((await git(['--literal-pathspecs', 'diff', '--cached', '--quiet', '--', ...paths], cwd)).ok) {
+        return `✗ git_commit ${branch}: nothing to commit`;
+      }
+      commitArgs = ['--literal-pathspecs', 'commit', '--quiet', `--message=${message}`, '--only', '--', ...paths];
     } else if (all) {
       const unchanged = (await git(['diff', '--quiet'], cwd)).ok && (await git(['diff', '--cached', '--quiet'], cwd)).ok;
       if (unchanged) return `✗ git_commit ${branch}: nothing to commit`;

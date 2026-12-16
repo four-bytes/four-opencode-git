@@ -70,6 +70,14 @@
   clean their temp dirs; the inherited-askpass test now meets a real 401 challenge (with a control
   that plain git does run the askpass there). Docs: `--allow-write` scope, credential-helper
   wording, `forge_branch_cleanup` placement, AGENTS always-on list.
+- PR #134 review threads on part B: `git_commit` takes paths literally (`--literal-pathspecs`),
+  refuses an empty path entry instead of dropping it, and treats "Generated with/by" as a
+  signature only in the trailer block; `git_push` refuses a remote with several push URLs and
+  reads "new branch" only from the porcelain flag; `git_post_merge_cleanup` stops when the
+  default branch is missing after the fetch and reports a refused forge delete as ✗; `runGh`
+  timeouts are opt-in again (only the bounded lookups pass one); partial tokens are redacted at
+  any overlap, and only in cut output; one definition of the protected base names;
+  `gh_pr_merge` names `git_post_merge_cleanup`; all git test suites remove their temp dirs.
 
 ## 0.16.0 — git write tools, part A (#124)
 - New, mutating (only with `--allow-write`): `git_fetch` (prune, optional ref), `git_pull`

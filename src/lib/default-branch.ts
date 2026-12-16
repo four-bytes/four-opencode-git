@@ -11,7 +11,7 @@
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { gitAuthFor, looksLikeOption, runGitAuthed } from './git-auth';
-import { git } from './git-write';
+import { git, protectedBaseNames } from './git-write';
 import { resolveForgeContext } from './forge-resolver';
 import { forgeBranchApi } from './forge-branches';
 
@@ -31,13 +31,7 @@ export function looksLikeUrl(remote: string): boolean {
   return /^[a-z][a-z0-9+.-]*:\/\//i.test(remote) || /^[^/@\s]+@[^:/\s]+:/.test(remote);
 }
 
-function baseNames(): Set<string> {
-  const names = new Set(['main', 'master']);
-  for (const extra of (process.env.FOUR_GIT_PROTECTED_BRANCHES ?? '').split(',')) {
-    if (extra.trim()) names.add(extra.trim());
-  }
-  return names;
-}
+const baseNames = protectedBaseNames;
 
 /** What `git ls-remote --symref <remote>` says about the remote's default branch. */
 type LsRemoteAnswer =

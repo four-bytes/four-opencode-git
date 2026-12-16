@@ -132,13 +132,19 @@ export async function defaultBranch(cwd: string, remote = 'origin'): Promise<str
  * main, master, the remote's default branch, plus the comma-separated
  * `FOUR_GIT_PROTECTED_BRANCHES` (e.g. `develop`).
  */
-export async function protectedLocalNames(cwd: string, remote = 'origin'): Promise<Set<string>> {
+/** main, master plus `FOUR_GIT_PROTECTED_BRANCHES` (comma-separated): the one definition. */
+export function protectedBaseNames(): Set<string> {
   const names = new Set(['main', 'master']);
-  const def = await defaultBranch(cwd, remote);
-  if (def) names.add(def);
   for (const extra of (process.env.FOUR_GIT_PROTECTED_BRANCHES ?? '').split(',')) {
     if (extra.trim()) names.add(extra.trim());
   }
+  return names;
+}
+
+export async function protectedLocalNames(cwd: string, remote = 'origin'): Promise<Set<string>> {
+  const names = protectedBaseNames();
+  const def = await defaultBranch(cwd, remote);
+  if (def) names.add(def);
   return names;
 }
 

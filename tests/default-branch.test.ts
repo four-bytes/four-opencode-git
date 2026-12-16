@@ -4,8 +4,8 @@
 // Live default-branch lookup (#124): bounded against a hanging forge and a hung
 // gh, relative path remotes, and the same live default for the cleanup target.
 
-import { afterEach, describe, expect, it } from 'bun:test';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { afterAll, afterEach, describe, expect, it } from 'bun:test';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { DEFAULT_BRANCH_TIMEOUTS, forgeDefault, protectedBranchesFor } from '../src/lib/default-branch';
@@ -14,6 +14,17 @@ import { gitFetchTool } from '../src/tools/git-fetch';
 import { gitCommitTool } from '../src/tools/git-commit';
 import { gitPushTool } from '../src/tools/git-push';
 import { gitPostMergeCleanupTool } from '../src/tools/git-post-merge-cleanup';
+
+/** Temp dirs of this file, removed after the suite. */
+const tempDirs: string[] = [];
+function tempDir(prefix: string): string {
+  const d = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(d);
+  return d;
+}
+afterAll(() => {
+  for (const d of tempDirs) rmSync(d, { recursive: true, force: true });
+});
 
 const ENV = {
   ...process.env,
@@ -53,7 +64,7 @@ afterEach(() => {
  */
 function hangingForgeRepo(): { work: string; stop: () => void } {
   const server = Bun.listen({ hostname: '127.0.0.1', port: 0, socket: { open: (s) => s.end(), data() {} } });
-  const work = mkdtempSync(join(tmpdir(), 'git-hang-'));
+  const work = tempDir('git-hang-');
   sh(work, 'init', '-q', '-b', 'main');
   sh(work, 'config', 'user.name', 't');
   sh(work, 'config', 'user.email', 't@example.test');
@@ -108,7 +119,7 @@ describe('live lookup is bounded', () => {
   }, 20000);
 
   it('runGh kills a hung gh after its timeout', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'fake-gh-'));
+    const dir = tempDir('fake-gh-');
     const bin = join(dir, 'bin');
     mkdirSync(bin);
     writeFileSync(join(bin, 'gh'), '#!/bin/sh\nexec sleep 30\n', { mode: 0o755 });
@@ -129,7 +140,7 @@ describe('live lookup is bounded', () => {
 
 describe('relative path remote without a slash', () => {
   it('push to `remote.git` asks that repository for its default (trunk) and refuses', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'git-relpath-'));
+    const root = tempDir('git-relpath-');
     const work = join(root, 'work');
     sh(root, 'init', '-q', '-b', 'trunk', work);
     sh(work, 'config', 'user.name', 't');
@@ -148,7 +159,7 @@ describe('relative path remote without a slash', () => {
 
 describe('cleanup target is the live default', () => {
   it('a stale origin/HEAD does not redirect the switch and fast-forward', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'git-cleanup-live-'));
+    const root = tempDir('git-cleanup-live-');
     const bare = join(root, 'remote.git');
     sh(root, 'init', '-q', '--bare', '-b', 'main', bare);
     const work = join(root, 'work');
@@ -175,7 +186,7 @@ describe('cleanup target is the live default', () => {
 
 describe('push rejection reasons without git prose', () => {
   it('a hook rejection is passed on as the remote reason, not mistaken for non-fast-forward', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'git-hook-reject-'));
+    const root = tempDir('git-hook-reject-');
     const bare = join(root, 'remote.git');
     sh(root, 'init', '-q', '--bare', '-b', 'main', bare);
     writeFileSync(join(bare, 'hooks', 'pre-receive'), '#!/bin/sh\necho "policy says no" >&2\nexit 1\n', { mode: 0o755 });
@@ -195,7 +206,7 @@ describe('push rejection reasons without git prose', () => {
 describe('ls-remote: only a remote without any refs counts as empty', () => {
   /** A local repo on branch trunk (no upstream) and a bare remote prepared by `prepare`. */
   function remoteCase(prepare: (bare: string, work: string) => void): { work: string; bare: string } {
-    const root = mkdtempSync(join(tmpdir(), 'git-lsremote-'));
+    const root = tempDir('git-lsremote-');
     const work = join(root, 'work');
     sh(root, 'init', '-q', '-b', 'trunk', work);
     sh(work, 'config', 'user.name', 't');
@@ -242,7 +253,7 @@ describe('ls-remote: only a remote without any refs counts as empty', () => {
 
 describe('the forge lookup stops everything when its deadline passes', () => {
   it('no gh child survives the deadline (GitHub origin, gh hangs)', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'gh-deadline-'));
+    const dir = tempDir('gh-deadline-');
     const bin = join(dir, 'bin');
     mkdirSync(bin);
     const pidfile = join(dir, 'gh.pid');
@@ -273,7 +284,7 @@ describe('the forge lookup stops everything when its deadline passes', () => {
   }, 40000);
 
   it('self-hosted detection probes are aborted at the deadline', async () => {
-    const repo = mkdtempSync(join(tmpdir(), 'probe-deadline-'));
+    const repo = tempDir('probe-deadline-');
     sh(repo, 'init', '-q');
     sh(repo, 'remote', 'add', 'origin', 'https://unknown-forge.example.test/acme/widgets.git');
     const aborted: string[] = [];
@@ -302,7 +313,7 @@ describe('the forge lookup stops everything when its deadline passes', () => {
 describe('bounded output', () => {
   /** Bare remote with 5000 branches, HEAD → `head` (which may not exist). */
   function manyRefs(head: string): { work: string; bare: string } {
-    const root = mkdtempSync(join(tmpdir(), 'git-manyrefs-'));
+    const root = tempDir('git-manyrefs-');
     const work = join(root, 'work');
     sh(root, 'init', '-q', '-b', 'trunk', work);
     sh(work, 'config', 'user.name', 't');
@@ -342,7 +353,7 @@ describe('bounded output', () => {
   });
 
   it('the cap kills an endless writer, on stdout and on stderr', async () => {
-    const repo = mkdtempSync(join(tmpdir(), 'git-cap-'));
+    const repo = tempDir('git-cap-');
     sh(repo, 'init', '-q');
     const plan = planGitAuth(null, { forgejo: {}, gitlab: {} }, '/x');
     const started = Date.now();
@@ -356,7 +367,7 @@ describe('bounded output', () => {
   });
 
   it('by default a large stderr never stops the command; only its tail is kept', async () => {
-    const repo = mkdtempSync(join(tmpdir(), 'git-cap-'));
+    const repo = tempDir('git-cap-');
     sh(repo, 'init', '-q');
     const plan = { ...planGitAuth(null, { forgejo: {}, gitlab: {} }, '/x'), secret: 'tok-0123456789abcdef' };
     // ~500 KB of progress lines, a token cut across the dropped head, then the final message.
@@ -371,7 +382,7 @@ describe('bounded output', () => {
   });
 
   it('git_fetch of a remote with 2,500 new branches succeeds (stderr far over 64 KiB)', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'git-bigfetch-'));
+    const root = tempDir('git-bigfetch-');
     const bare = join(root, 'remote.git');
     sh(root, 'init', '-q', '--bare', '-b', 'main', bare);
     const seed = join(root, 'seed');
@@ -392,7 +403,7 @@ describe('bounded output', () => {
   }, 60000);
 
   it('a token cut at the cap is still redacted', async () => {
-    const repo = mkdtempSync(join(tmpdir(), 'git-cap-'));
+    const repo = tempDir('git-cap-');
     sh(repo, 'init', '-q');
     const plan = { ...planGitAuth(null, { forgejo: {}, gitlab: {} }, '/x'), secret: 'tok-0123456789abcdef' };
     const r = await runGitAuthed(['-c', "alias.say=!printf 'abc tok-0123456789abcdef'", 'say'], repo, plan, 10000, {

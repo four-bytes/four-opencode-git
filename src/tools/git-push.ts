@@ -53,6 +53,12 @@ export const gitPushTool = tool({
     if (args.force === true) pushArgs.push(`--force-with-lease=refs/heads/${branch}:${old}`);
     pushArgs.push(remote, `refs/heads/${branch}:refs/heads/${branch}`);
 
+    // git pushes to every push URL, but the token is planned for the first: one URL only.
+    const pushUrls = await git(['remote', 'get-url', '--push', '--all', remote], cwd);
+    if (pushUrls.ok && pushUrls.stdout.split('\n').filter((l) => l.trim() !== '').length > 1) {
+      return `✗ git_push ${branch}: ${remote} has several push URLs — push to one destination per remote`;
+    }
+
     logDebugEvent('git_push.start', { branch, remote, force: args.force === true });
     const plan = await gitAuthFor(cwd, remote, true);
     const r = await runGitAuthed(pushArgs, cwd, plan);
@@ -78,9 +84,11 @@ export const gitPushTool = tool({
     }
 
     let what: string;
-    if (flag === '*' || !old) what = `new branch at ${short(head)}`;
+    // The porcelain flag decides; the tracking ref only adds a count when it exists.
+    if (flag === '*') what = `new branch at ${short(head)}`;
     else if (flag === '=') what = `already up to date at ${short(head)}`;
-    else if (flag === '+') what = `forced ${short(old)} → ${short(head)} (with lease)`;
+    else if (flag === '+') what = old ? `forced ${short(old)} → ${short(head)} (with lease)` : `forced to ${short(head)} (with lease)`;
+    else if (!old) what = `updated existing branch to ${short(head)}`;
     else {
       const n = (await git(['rev-list', '--count', `${old}..${head}`], cwd)).stdout;
       what = `${short(old)} → ${short(head)} (${n} commit(s))`;

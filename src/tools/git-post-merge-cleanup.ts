@@ -62,6 +62,8 @@ export const gitPostMergeCleanupTool = tool({
 
     const target = `refs/remotes/${remote}/${def}`;
     const hasTarget = await refExists(cwd, target);
+    // Without the fetched default there is nothing to fast-forward to or check against: stop.
+    if (!hasTarget) return `✗ ${NAME} ${name}: ${remote} has no ${def} after the fetch — nothing changed`;
     if (current !== def) {
       const sw = (await localBranchExists(cwd, def))
         ? await git(['switch', '--quiet', def], cwd)
@@ -95,6 +97,8 @@ export const gitPostMergeCleanupTool = tool({
     if (deleted.startsWith('✗')) {
       return `✗ ${NAME} ${name}: ${onDefault}; branch kept: ${deleted.replace(/^✗ git_branch delete: /, '')}`;
     }
+    // Local delete done, forge delete refused: not a success.
+    if (deleted.includes('✗ remote not deleted')) return `✗ ${NAME} ${name}: ${onDefault}; ${deleted.slice(2)}; ${fetchNote}`;
     return `✓ cleanup ${name}: ${onDefault}; ${deleted.slice(2)}; ${fetchNote}`;
   },
 });

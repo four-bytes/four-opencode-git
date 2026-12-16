@@ -8,8 +8,8 @@
 // squash merge in that bare repository, so the cleanup must rely on the forge's
 // "merged PR with exactly this head" answer, not on ancestry.
 
-import { afterEach, describe, expect, it } from 'bun:test';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { afterAll, afterEach, describe, expect, it } from 'bun:test';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { forgeIssueCreateTool } from '../src/tools/forge-issue-create';
@@ -20,6 +20,17 @@ import { gitCommitTool } from '../src/tools/git-commit';
 import { gitFetchTool } from '../src/tools/git-fetch';
 import { gitPostMergeCleanupTool } from '../src/tools/git-post-merge-cleanup';
 import { gitPushTool } from '../src/tools/git-push';
+
+/** Temp dirs of this file, removed after the suite. */
+const tempDirs: string[] = [];
+function tempDir(prefix: string): string {
+  const d = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(d);
+  return d;
+}
+afterAll(() => {
+  for (const d of tempDirs) rmSync(d, { recursive: true, force: true });
+});
 
 const ENV = {
   ...process.env,
@@ -136,7 +147,7 @@ const ctx = (directory: string): any => ({ directory, worktree: directory, sessi
 
 describe('full cycle with tools only (#124 acceptance)', () => {
   it('issue → branch → commit → push → PR → squash merge → cleanup', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'git-cycle-'));
+    const root = tempDir('git-cycle-');
     const bare = join(root, 'remote.git');
     sh(root, 'init', '-q', '--bare', '-b', 'main', bare);
     const work = join(root, 'work');
@@ -150,7 +161,7 @@ describe('full cycle with tools only (#124 acceptance)', () => {
     sh(work, 'remote', 'add', 'origin', `${HOST}/acme/widgets.git`);
     sh(work, 'config', 'user.name', 't');
     sh(work, 'config', 'user.email', 't@example.test');
-    const xdg = mkdtempSync(join(tmpdir(), 'git-cycle-xdg-'));
+    const xdg = tempDir('git-cycle-xdg-');
     mkdirSync(join(xdg, 'four-git'));
     writeFileSync(join(xdg, 'four-git', 'secrets.env'), `FORGEJO_HOST_T=${HOST}\nFORGEJO_TOKEN_T=fj-token\n`, { mode: 0o600 });
     process.env.XDG_CONFIG_HOME = xdg;

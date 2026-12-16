@@ -27,7 +27,7 @@ export interface GhExecResult {
  * Throws on non-zero exit with descriptive error messages.
  * Handles gh-not-installed, not-authenticated, and 404 errors gracefully.
  */
-export async function runGh(args: string[], cwd: string, timeout = 30000, signal?: AbortSignal): Promise<string> {
+export async function runGh(args: string[], cwd: string, timeout?: number, signal?: AbortSignal): Promise<string> {
   if (signal?.aborted) throw new Error('gh aborted');
   let proc;
   try {
@@ -49,10 +49,13 @@ export async function runGh(args: string[], cwd: string, timeout = 30000, signal
   let timer: ReturnType<typeof setTimeout> | undefined;
   let onAbort: (() => void) | undefined;
   const stopped = new Promise<'timeout' | 'aborted'>((resolve) => {
-    timer = setTimeout(() => {
-      proc.kill();
-      resolve('timeout');
-    }, timeout);
+    // Opt-in: only bounded lookups pass a timeout; long lists, logs and writes run to the end.
+    if (timeout !== undefined) {
+      timer = setTimeout(() => {
+        proc.kill();
+        resolve('timeout');
+      }, timeout);
+    }
     onAbort = () => {
       proc.kill();
       resolve('aborted');
@@ -63,7 +66,7 @@ export async function runGh(args: string[], cwd: string, timeout = 30000, signal
   const exited = await Promise.race([proc.exited, stopped]);
   clearTimeout(timer);
   if (onAbort) signal?.removeEventListener('abort', onAbort);
-  if (exited === 'timeout') throw new Error(`gh timed out after ${formatDuration(timeout)}`);
+  if (exited === 'timeout') throw new Error(`gh timed out after ${formatDuration(timeout ?? 0)}`);
   if (exited === 'aborted') throw new Error('gh aborted');
   const exitCode = exited;
   const stderr = await new Response(proc.stderr).text();

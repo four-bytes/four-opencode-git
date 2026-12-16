@@ -277,7 +277,7 @@ function decode(c: Capture, tailMax = Infinity): string {
 function redactCutStart(text: string, secret: string): string {
   if (!secret || !text.startsWith('[…] ')) return text;
   const body = text.slice(4);
-  for (let n = Math.min(secret.length - 1, body.length); n >= 4; n--) {
+  for (let n = Math.min(secret.length - 1, body.length); n >= 1; n--) {
     if (body.startsWith(secret.slice(-n))) return `[…] ***${body.slice(n)}`;
   }
   return text;
@@ -290,7 +290,7 @@ function redactCutStart(text: string, secret: string): string {
 function redactTruncated(text: string, secret: string): string {
   let out = redact(text, secret);
   if (!secret) return out;
-  for (let n = Math.min(secret.length - 1, out.length); n >= 4; n--) {
+  for (let n = Math.min(secret.length - 1, out.length); n >= 1; n--) {
     if (out.endsWith(secret.slice(0, n))) return `${out.slice(0, -n)}***`;
   }
   return out;
@@ -356,16 +356,17 @@ export async function runGitAuthed(
     return { ok: false, code: -1, stdout: '', stderr: `timed out after ${formatDuration(timeoutMs)}` };
   }
   const code = done === 'overflow' ? -1 : done[0];
-  // In tail mode the head was dropped, so a token may be cut at the start: redact both ends.
+  // Tail mode drops the head (a token may be cut at the start); the end is cut only by a kill,
+  // and then the reason replaces the text. Only cut text gets the partial-token pass.
   const errText = decode(err, caps.maxStderrBytes === undefined ? STDERR_TAIL_BYTES : Infinity).trim();
-  const stderr = redactTruncated(redactCutStart(errText, plan.secret), plan.secret);
+  const stderr = redactCutStart(redact(errText, plan.secret), plan.secret);
   let reason = stderr;
   if (out.truncated) reason = `output over ${caps.maxStdoutBytes ?? DEFAULT_MAX_STDOUT} bytes — stopped`;
   else if (err.truncated) reason = `error output over ${caps.maxStderrBytes} bytes — stopped`;
   return {
     ok: code === 0 && !out.truncated && !err.truncated,
     code,
-    stdout: redactTruncated(decode(out).trim(), plan.secret),
+    stdout: out.truncated ? redactTruncated(decode(out).trim(), plan.secret) : redact(decode(out).trim(), plan.secret),
     stderr: reason,
     ...(out.truncated ? { truncated: true } : {}),
     ...(err.truncated ? { stderrTruncated: true } : {}),

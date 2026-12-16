@@ -7,11 +7,22 @@
 // HTTP Basic auth via our askpass (no prompt, inherited askpass never run), and
 // that a server message echoing the token is redacted.
 
-import { describe, expect, it } from 'bun:test';
-import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { afterAll, describe, expect, it } from 'bun:test';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gitPushTool } from '../src/tools/git-push';
+
+/** Temp dirs of this file, removed after the suite. */
+const tempDirs: string[] = [];
+function tempDir(prefix: string): string {
+  const d = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(d);
+  return d;
+}
+afterAll(() => {
+  for (const d of tempDirs) rmSync(d, { recursive: true, force: true });
+});
 
 const TOKEN = 'tok-push-0123456789';
 const ENV = {
@@ -44,7 +55,7 @@ function selfSignedCert(dir: string): { cert: string; key: string } | null {
 
 describe('git_push over HTTPS', () => {
   it.skipIf(!Bun.which('openssl'))('push URL decides the token; askpass only; token redacted from the server message', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'git-push-https-'));
+    const dir = tempDir('git-push-https-');
     const tls = selfSignedCert(dir);
     expect(tls).not.toBeNull();
     const requests: { path: string; auth: string | null }[] = [];
@@ -72,30 +83,31 @@ describe('git_push over HTTPS', () => {
       },
     });
 
-    const work = join(dir, 'work');
-    sh(dir, 'init', '-q', '-b', 'main', work);
-    writeFileSync(join(work, 'a.txt'), 'a\n');
-    sh(work, 'add', 'a.txt');
-    sh(work, 'commit', '-q', '-m', 'init');
-    sh(work, 'switch', '-q', '-c', 'feat/x');
-    // Fetch URL: a host without a token (localhost). Push URL: the token host (127.0.0.1).
-    sh(work, 'remote', 'add', 'origin', `https://localhost:${server.port}/acme/widgets.git`);
-    sh(work, 'remote', 'set-url', '--push', 'origin', `https://127.0.0.1:${server.port}/acme/widgets.git`);
-    sh(work, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
-    sh(work, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main');
-
-    const marker = join(dir, 'evil-ran');
-    const evil = join(dir, 'evil.sh');
-    writeFileSync(evil, `#!/bin/sh\ntouch ${marker}\necho stolen\n`, { mode: 0o700 });
     const saved = { ...process.env };
-    Object.assign(process.env, {
-      FORGEJO_HOST_PUSH: `https://127.0.0.1:${server.port}`,
-      FORGEJO_TOKEN_PUSH: TOKEN,
-      GIT_SSL_CAINFO: tls!.cert,
-      GIT_ASKPASS: evil,
-      SSH_ASKPASS: evil,
-    });
+    // Setup inside try: a failed step still stops the server and restores the environment.
     try {
+      const work = join(dir, 'work');
+      sh(dir, 'init', '-q', '-b', 'main', work);
+      writeFileSync(join(work, 'a.txt'), 'a\n');
+      sh(work, 'add', 'a.txt');
+      sh(work, 'commit', '-q', '-m', 'init');
+      sh(work, 'switch', '-q', '-c', 'feat/x');
+      // Fetch URL: a host without a token (localhost). Push URL: the token host (127.0.0.1).
+      sh(work, 'remote', 'add', 'origin', `https://localhost:${server.port}/acme/widgets.git`);
+      sh(work, 'remote', 'set-url', '--push', 'origin', `https://127.0.0.1:${server.port}/acme/widgets.git`);
+      sh(work, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+      sh(work, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main');
+
+      const marker = join(dir, 'evil-ran');
+      const evil = join(dir, 'evil.sh');
+      writeFileSync(evil, `#!/bin/sh\ntouch ${marker}\necho stolen\n`, { mode: 0o700 });
+      Object.assign(process.env, {
+        FORGEJO_HOST_PUSH: `https://127.0.0.1:${server.port}`,
+        FORGEJO_TOKEN_PUSH: TOKEN,
+        GIT_SSL_CAINFO: tls!.cert,
+        GIT_ASKPASS: evil,
+        SSH_ASKPASS: evil,
+      });
       const started = Date.now();
       const out = await gitPushTool.execute({}, { directory: work } as never);
       expect(out).toBe(`✗ git_push feat/x: [remote rejected] (denied for ***) (forgejo token for 127.0.0.1)`);
