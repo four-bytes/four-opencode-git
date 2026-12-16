@@ -256,6 +256,30 @@ export async function forgejoApi(
 }
 
 /**
+ * GET a Forgejo v1 endpoint that answers plain text (e.g. a job log). Same
+ * safety as {@link forgejoApi}: the token goes to the configured host only and
+ * redirects are never followed. `data` is the body text on success.
+ */
+export async function forgejoApiText(path: string, config: ForgejoConfig): Promise<ForgejoApiResult> {
+  try {
+    const response = await fetch(`${config.host}/api/v1${path}`, {
+      method: 'GET',
+      headers: { Authorization: `token ${config.token}`, Accept: 'text/plain' },
+      redirect: 'manual',
+    });
+    if (response.status >= 300 && response.status < 400) {
+      return { ok: false, status: response.status, data: null, error: `HTTP ${response.status} redirect not followed` };
+    }
+    const text = await response.text().catch(() => '');
+    return response.ok
+      ? { ok: true, status: response.status, data: text }
+      : { ok: false, status: response.status, data: null, error: `HTTP ${response.status}` };
+  } catch (err) {
+    return { ok: false, status: 0, data: null, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+/**
  * Fetch every page of a list endpoint (`limit=50`, at most `maxPages`). `path`
  * may already carry a query string. Any failed page fails the whole call — a
  * partial list would look complete to the caller.

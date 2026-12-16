@@ -77,7 +77,7 @@ export interface CallToolResultOptions {
  *
  * `ToolResult = string | { title?, output, metadata?, attachments? }`; MCP gets
  * the text only. Documented loss (all three branches are unreachable today —
- * 35/35 registered tools return a plain string):
+ * 37/37 registered tools return a plain string):
  *
  * - `title`      — MCP 2025-06-18 has `title` on *tools*, not on call results.
  * - `metadata`   — would need a declared `outputSchema`/`structuredContent`,
@@ -156,7 +156,7 @@ export function resolveCallDirectory(root: string, rawArguments: unknown): strin
 }
 
 /**
- * Builds the `ctx` the 35 tools expect. There is no client-supplied
+ * Builds the `ctx` the 37 tools expect. There is no client-supplied
  * `ctx.directory` over MCP, so the server passes the per-call `directory`
  * argument resolved by `resolveCallDirectory`, falling back to `--root` —
  * `v1ToolContext` (`src/lib/v2-adapter.ts:106`) is reused as-is with a
@@ -240,6 +240,8 @@ const READ_ONLY_TOOLS = [
   'forge_pr_review',
   'forge_label_list',
   'forge_reaction_list',
+  'forge_ci_runs', // GET actions/runs (Forgejo: + actions/tasks fallback)
+  'forge_ci_log', // GET run, jobs/tasks and job logs
   'gh_bot_review',
   'gh_release_info',
   'forgejo_repo_list',

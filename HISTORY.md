@@ -1,5 +1,26 @@
 # HISTORY — four-opencode-git
 
+## 0.11.0 — forge_ci_runs / forge_ci_log: read CI runs and logs (#115)
+- New `forge_ci_runs`: newest runs, one line each (number, id, workflow, event, ref, short sha,
+  status/conclusion, start, duration, url); filters `workflow`, `ref`, `sha` prefix, `event`, `status`,
+  `limit`. GitHub via `gh api …/actions/runs` (server-side filters where GitHub has them), Forgejo via
+  `/actions/runs` with an `/actions/tasks` fallback, filtered client-side over the newest 50.
+- New `forge_ci_log`: run line, jobs with state (GitHub: failed steps), then the tail of the failed
+  jobs' logs (or `job`, else the last job): error lines first, `tail` lines (default 80, max 400),
+  timestamps and ANSI stripped, 16 000 chars per job. Forgejo 17+: job ids from
+  `/actions/runs/{id}/jobs`, failed steps from `/actions/jobs/{id}`, log from
+  `/actions/jobs/{id}/logs` (`Accept: text/plain`, NDJSON turned into lines; the run ZIP is not used).
+  Forgejo 15.x answers the jobs endpoint with 404: jobs then come from the `/actions/tasks` scan
+  (task ids, not job ids) and the tool says logs need Forgejo 17+, with the run link (measured on
+  15.0.13: no log endpoint, the web log route does not take API tokens).
+- A Forgejo run cancelled before it started reports the zero time; shown as unknown, not 1970.
+- `forgejoApiText` in `src/lib/forgejo-utils.ts` for plain-text endpoints (same host-only token and
+  no-redirect rules as `forgejoApi`). Shared pure helpers in `src/lib/forge-ci.ts`.
+- Both tools classified `read-only`. Registry counts 37 default / 61 legacy (read-only 18 / 30).
+- `forge_ci_rerun` and `forge_registry_tag` (optional in the issue) are not part of this change.
+- Tests: `tests/forge-ci.test.ts` (Forgejo via mocked fetch with Forgejo 15 field shapes, GitHub via
+  mocked `runGh`, restored after the file as in #118).
+
 ## 0.10.0 — forge_workflow_dispatch: start a workflow_dispatch run (#120)
 - New `forge_workflow_dispatch` (`src/tools/forge-workflow-dispatch.ts`): `workflow` (file name),
   `ref` (default: the repo's default branch), `inputs` (string key/values), `repo`, `backend`.
