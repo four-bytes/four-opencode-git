@@ -3,7 +3,7 @@
 ## Pointer
 - Meta-repo: `~/four-opencode-plugins/`
 - Repo: `four-bytes/four-opencode-git`
-- Package: `@four-bytes/four-opencode-git` v0.6.0
+- Package: `@four-bytes/four-opencode-git` v0.13.0
 - Build: `bun run build` → `dist/four-opencode-git.js`
 - Test: `bun test`
 
@@ -61,6 +61,13 @@ returns `No issue backend for <host>.` as a plain string.
 - `gh_branch_cleanup` — find stale merged branches (dry_run first!)
 - `gh_release_info` — structured release metadata
 - `gh_bot_review` — parse AI bot reviews (CodeRabbit, cubic-dev)
+
+### GitLab MR discussions (#126)
+`forge_pr_comments`, `forge_pr_threads`, `forge_pr_reply_thread`, `forge_pr_resolve_thread` and the
+review lines of `forge_pr_status` route GitLab to `src/lib/gitlab-discussions.ts`
+(`GET …/merge_requests/:iid/discussions`, `PUT …/discussions/:id?resolved=true`,
+`POST …/discussions/:id/notes`, `GET …/approvals`), all through `gitlabApi` (host-bound token, no
+redirects). System notes are dropped; the discussion id is the thread handle.
 
 ### GitLab (4 tools)
 - `gitlab_mr_create` — create merge request

@@ -5,11 +5,12 @@ import { tool } from '@opencode-ai/plugin';
 import { resolveForgeContext, type Backend } from '../lib/forge-resolver';
 import { getGhPrComments } from './gh-pr-comments';
 import { getForgejoPrComments } from './forgejo-pr-comments';
+import { getGitlabMrComments } from '../lib/gitlab-discussions';
 import { logDebugEvent } from '../lib/debug-logger';
 
 export const forgePrCommentsTool = tool({
   description:
-    "Read a PR's conversation, review verdicts and inline review comments on the current repo regardless of forge — one line each, time-ordered. Detects GitHub/Forgejo from the origin remote (override with `backend`); GitLab is not supported yet. An open human thread blocks merge; bot findings never do.",
+    "Read a PR's conversation, review verdicts and inline review comments on the current repo regardless of forge — one line each, time-ordered. Detects GitHub/Forgejo/GitLab from the origin remote (override with `backend`); on GitLab it reads the merge request discussions (system notes filtered). An open human thread blocks merge; bot findings never do.",
   args: {
     pr: tool.schema.number().describe('PR number'),
     limit: tool.schema.number().optional().describe('How many of the most recent entries to show (default: 20)'),
@@ -32,7 +33,7 @@ export const forgePrCommentsTool = tool({
 
       logDebugEvent('forge_pr_comments.target', { backend, repo: target });
 
-      if (backend === 'gitlab') return 'GitLab merge-request comments are not supported yet.';
+      if (backend === 'gitlab') return await getGitlabMrComments(target!, pr, limit, cwd);
       return backend === 'forgejo'
         ? await getForgejoPrComments(target!, pr, limit, cwd)
         : await getGhPrComments(target!, pr, limit, cwd);

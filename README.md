@@ -126,20 +126,24 @@ backend is missing, the tool says so in one line instead of guessing.
 - `forge_issue_comment_list` — comments one line each (date, author, first line), newest N
 - `forge_issue_comment_create` — post a comment; text is a tool argument sent as JSON, no shell
 - `forge_pr_create` — create a PR (GitHub/Forgejo) or MR (GitLab)
-- `forge_pr_status` — PR/MR state, mergeability and open human review threads
+- `forge_pr_status` — PR/MR state, mergeability and open human review threads; GitLab also
+  reports `blocking_discussions_resolved`, reviewers and approvals
 - `forge_pr_comments` — conversation, review verdicts and inline comments, one line each;
-  marks open human threads
+  marks open human threads. GitLab reads the MR discussions (system notes filtered)
 - `forge_pr_threads` — inline review threads with the thread id needed to resolve them:
   state (open/resolved/outdated/collapsed), `path:line`, first author, first comment
   (capped at 300 chars) and the reply target (the first comment id); resolved threads
   hidden unless `include_resolved` is set. Capped at `first: 100` threads and 100
-  comments per thread with no cursor following, so a very busy PR may omit threads
+  comments per thread with no cursor following, so a very busy PR may omit threads.
+  GitLab: resolvable MR discussions (up to 10 pages of 100); the discussion id is both the
+  resolve handle and the reply target
 - `forge_pr_resolve_thread` — resolve one thread by id (GraphQL `resolveReviewThread`)
-  and report the `isResolved` GitHub returns instead of assuming success
+  and report the `isResolved` GitHub returns instead of assuming success. GitLab:
+  `PUT …/discussions/{id}?resolved=true`, needs `pr` (the MR `!N`)
 - `forge_pr_reply_thread` — reply inside a thread (REST
   `POST /pulls/{pr}/comments/{commentId}/replies`) using the thread's **first**
   (top-level) comment id — replies to replies are rejected by the API; replying does
-  not resolve the thread
+  not resolve the thread. GitLab: `POST …/discussions/{id}/notes` with the discussion id
 - `forge_pr_review` — fetch reviews + review comments (Forgejo bundles them into
   `forge_pr_comments`); GitLab → not supported yet
 - `forge_pr_merge` — merge (default: squash + delete branch); refuses closed/conflicted PRs,

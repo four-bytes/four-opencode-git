@@ -1,5 +1,26 @@
 # HISTORY — four-opencode-git
 
+## 0.13.0 — GitLab merge request discussions in the forge_pr tools (#126)
+- `forge_pr_comments` on GitLab: all non-system notes of the MR discussions
+  (`GET /projects/:id/merge_requests/:iid/discussions`, paged by 100, up to 10 pages), time-ordered,
+  one line each, notes of an unresolved human thread marked `OPEN`; same `threads` summary line as
+  GitHub/Forgejo.
+- `forge_pr_threads` on GitLab: resolvable discussions with id, state, `path:line` (from
+  `position`, `old_line` for removed lines), first author, first comment (300 chars), comment count
+  and reply target; `include_resolved` as on GitHub.
+- `forge_pr_resolve_thread` (`PUT …/discussions/:id?resolved=true`, new optional `pr`, required on
+  GitLab; reports the returned state) and `forge_pr_reply_thread` (`POST …/discussions/:id/notes`).
+- `forge_pr_status` / `gitlab_mr_status` on GitLab: `blocking_discussions_resolved`, reviewers and
+  approvals (`GET …/approvals`, "unknown" when unavailable).
+- Token and host from the existing GitLab config (#82, #84); every call goes through `gitlabApi`
+  (host-bound token, redirects not followed, #15).
+- Errors are never read as empty results: a 200 without a discussion list, a reply without a note id
+  and a resolve response without the discussion fail; blank thread id or body is rejected before the
+  request (parity with the GitHub path, #85/#114).
+- Tests: `tests/gitlab-mr-discussions.test.ts` on recorded fixtures (inline thread, general note,
+  system note, resolved thread, bot thread) plus stubbed-fetch tool paths; two tests that asserted
+  "GitLab not supported" now cover the new routing.
+
 ## 0.12.0 — forge_issue_edit: edit the title and/or body of an issue (#108)
 - New `forge_issue_edit` (`src/tools/forge-issue-edit.ts`): `issue`, `title?`, `body?`, `repo`,
   `backend`; at least one of `title`/`body`, an empty title is rejected. GitHub via
