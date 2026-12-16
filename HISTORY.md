@@ -49,6 +49,12 @@
   HEAD` first; only without a HEAD line a second `ls-remote` capped at 4 KiB decides empty
   (no refs) vs. unknown (refs, no readable HEAD). Tests: 5000 refs with normal and unborn HEAD
   stay fast and bounded, endless stdout/stderr writers are killed at the cap, cut-token redaction.
+- Fifth review round: stderr no longer stops a command by default — a fetch of many branches
+  writes a line per ref there (2,500 branches ≈ 176 KB). Without a cap only the last 64 KiB of
+  stderr are kept (`[…]` marks the dropped head, a token cut there is redacted); the kill on
+  stderr is opt-in (`maxStderrBytes`, used by the ls-remote probes) and reported as
+  `stderrTruncated` / "error output over N bytes — stopped". Tests: git_fetch of 2,500 new
+  branches, 500 KB of stderr keeps the tail and succeeds, opt-in stderr kill.
 
 ## 0.16.0 — git write tools, part A (#124)
 - New, mutating (only with `--allow-write`): `git_fetch` (prune, optional ref), `git_pull`

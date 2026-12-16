@@ -197,32 +197,55 @@ export interface GitResult {
   stderr: string;
   /** stdout went over its cap: the child was killed, `stdout` holds the first bytes only. */
   truncated?: boolean;
+  /** stderr went over an opt-in `maxStderrBytes`: the child was killed. */
+  stderrTruncated?: boolean;
 }
 
 /** Caps on what a git child may write; above them it is killed and the rest is dropped. */
 export interface OutputCaps {
   /** Default 8 MiB. */
   maxStdoutBytes?: number;
-  /** Default 64 KiB (a remote can fill stderr with `remote:` lines). */
+  /**
+   * Opt-in: kill the child when stderr goes over this. Unset (default), stderr never
+   * stops a command — a fetch of many branches writes a line per ref there — and only
+   * its last STDERR_TAIL_BYTES are kept, which bounds memory and keeps git's final error.
+   */
   maxStderrBytes?: number;
 }
 
 const DEFAULT_MAX_STDOUT = 8 * 1024 * 1024;
-const DEFAULT_MAX_STDERR = 64 * 1024;
+/** Bytes of stderr kept when no stderr cap is set: the tail, where git reports the failure. */
+export const STDERR_TAIL_BYTES = 64 * 1024;
 
 interface Capture {
   chunks: Uint8Array[];
   bytes: number;
   truncated: boolean;
+  /** Head of the stream dropped to keep only its tail (tail mode, no kill). */
+  dropped: boolean;
   reader: ReadableStreamDefaultReader<Uint8Array>;
 }
 
-/** Reads `stream` until it ends or `max` bytes are held; calls `onOverflow` once at the cap. */
-async function capture(c: Capture, max: number, onOverflow: () => void): Promise<void> {
+/**
+ * Reads the stream until it ends. With `onOverflow`, stops at `max` bytes (keeps the
+ * head) and calls it once; without, keeps reading and holds only the last `max` bytes.
+ */
+async function capture(c: Capture, max: number, onOverflow?: () => void): Promise<void> {
   try {
     for (;;) {
       const { done, value } = await c.reader.read();
       if (done) return;
+      if (!onOverflow) {
+        c.chunks.push(value);
+        c.bytes += value.byteLength;
+        if (c.bytes > 2 * max) {
+          const tail = Buffer.concat(c.chunks).subarray(c.bytes - max);
+          c.chunks = [tail];
+          c.bytes = tail.byteLength;
+          c.dropped = true;
+        }
+        continue;
+      }
       if (c.bytes + value.byteLength > max) {
         c.chunks.push(value.subarray(0, max - c.bytes));
         c.bytes = max;
@@ -238,7 +261,26 @@ async function capture(c: Capture, max: number, onOverflow: () => void): Promise
   }
 }
 
-const decode = (c: Capture) => new TextDecoder().decode(Buffer.concat(c.chunks));
+function decode(c: Capture, tailMax = Infinity): string {
+  let buf = Buffer.concat(c.chunks);
+  if (buf.byteLength > tailMax) {
+    buf = buf.subarray(buf.byteLength - tailMax);
+    c.dropped = true;
+  }
+  const text = new TextDecoder().decode(buf);
+  // A dropped head may start mid-line: begin at the next full line.
+  return c.dropped ? `[…] ${text.slice(text.indexOf('\n') + 1)}` : text;
+}
+
+/** Redacts the cut-off end of `secret` at the very start of a text whose head was dropped. */
+function redactCutStart(text: string, secret: string): string {
+  if (!secret || !text.startsWith('[…] ')) return text;
+  const body = text.slice(4);
+  for (let n = Math.min(secret.length - 1, body.length); n >= 4; n--) {
+    if (body.startsWith(secret.slice(-n))) return `[…] ***${body.slice(n)}`;
+  }
+  return text;
+}
 
 /**
  * Redacts `secret`, including a cut-off start of it at the very end of a truncated text,
@@ -280,8 +322,8 @@ export async function runGitAuthed(
     stdin: 'ignore',
     env: { ...process.env, ...plan.env },
   });
-  const out: Capture = { chunks: [], bytes: 0, truncated: false, reader: proc.stdout.getReader() };
-  const err: Capture = { chunks: [], bytes: 0, truncated: false, reader: proc.stderr.getReader() };
+  const out: Capture = { chunks: [], bytes: 0, truncated: false, dropped: false, reader: proc.stdout.getReader() };
+  const err: Capture = { chunks: [], bytes: 0, truncated: false, dropped: false, reader: proc.stderr.getReader() };
 
   let timer: ReturnType<typeof setTimeout> | undefined;
   let stop: (why: 'timeout' | 'overflow') => void = () => {};
@@ -297,7 +339,9 @@ export async function runGitAuthed(
     Promise.all([
       proc.exited,
       capture(out, caps.maxStdoutBytes ?? DEFAULT_MAX_STDOUT, () => stop('overflow')),
-      capture(err, caps.maxStderrBytes ?? DEFAULT_MAX_STDERR, () => stop('overflow')),
+      caps.maxStderrBytes !== undefined
+        ? capture(err, caps.maxStderrBytes, () => stop('overflow'))
+        : capture(err, STDERR_TAIL_BYTES),
     ]),
     stopped,
   ]);
@@ -311,13 +355,19 @@ export async function runGitAuthed(
     return { ok: false, code: -1, stdout: '', stderr: `timed out after ${Math.round(timeoutMs / 1000)}s` };
   }
   const code = done === 'overflow' ? -1 : done[0];
-  const stderr = redactTruncated(decode(err).trim(), plan.secret);
+  // In tail mode the head was dropped, so a token may be cut at the start: redact both ends.
+  const errText = decode(err, caps.maxStderrBytes === undefined ? STDERR_TAIL_BYTES : Infinity).trim();
+  const stderr = redactTruncated(redactCutStart(errText, plan.secret), plan.secret);
+  let reason = stderr;
+  if (out.truncated) reason = `output over ${caps.maxStdoutBytes ?? DEFAULT_MAX_STDOUT} bytes — stopped`;
+  else if (err.truncated) reason = `error output over ${caps.maxStderrBytes} bytes — stopped`;
   return {
     ok: code === 0 && !out.truncated && !err.truncated,
     code,
     stdout: redactTruncated(decode(out).trim(), plan.secret),
-    stderr: out.truncated ? `output over ${caps.maxStdoutBytes ?? DEFAULT_MAX_STDOUT} bytes — stopped` : stderr,
+    stderr: reason,
     ...(out.truncated ? { truncated: true } : {}),
+    ...(err.truncated ? { stderrTruncated: true } : {}),
   };
 }
 

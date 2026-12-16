@@ -59,14 +59,14 @@ const NON_EMPTY_PROBE_BYTES = 4096;
 async function lsRemoteDefault(cwd: string, remote: string): Promise<LsRemoteAnswer> {
   const plan = await gitAuthFor(cwd, remote);
   const ms = DEFAULT_BRANCH_TIMEOUTS.lsRemoteMs;
-  const head = await runGitAuthed(['ls-remote', '--symref', remote, 'HEAD'], cwd, plan, ms, { maxStdoutBytes: 64 * 1024 });
+  const head = await runGitAuthed(['ls-remote', '--symref', remote, 'HEAD'], cwd, plan, ms, { maxStdoutBytes: 64 * 1024, maxStderrBytes: 64 * 1024 });
   if (head.truncated) return { state: 'unknown', why: 'its HEAD answer is oversized' };
   if (!head.ok) return { state: 'unreachable' };
   const symref = head.stdout.match(/^ref: refs\/heads\/(\S+)\tHEAD$/m)?.[1];
   if (symref) return { state: 'default', name: symref };
   if (/^\S+\tHEAD$/m.test(head.stdout)) return { state: 'unknown', why: 'its HEAD is detached' };
 
-  const any = await runGitAuthed(['ls-remote', remote], cwd, plan, ms, { maxStdoutBytes: NON_EMPTY_PROBE_BYTES });
+  const any = await runGitAuthed(['ls-remote', remote], cwd, plan, ms, { maxStdoutBytes: NON_EMPTY_PROBE_BYTES, maxStderrBytes: 64 * 1024 });
   const hasRefs = any.truncated || any.stdout.split('\n').some((l) => l.trim() !== '');
   if (hasRefs) return { state: 'unknown', why: 'it has refs but no readable HEAD (unborn or hidden)' };
   if (!any.ok) return { state: 'unreachable' };

@@ -9,7 +9,8 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { DEFAULT_BRANCH_TIMEOUTS, forgeDefault, protectedBranchesFor } from '../src/lib/default-branch';
-import { planGitAuth, runGitAuthed } from '../src/lib/git-auth';
+import { planGitAuth, runGitAuthed, STDERR_TAIL_BYTES } from '../src/lib/git-auth';
+import { gitFetchTool } from '../src/tools/git-fetch';
 import { gitCommitTool } from '../src/tools/git-commit';
 import { gitPushTool } from '../src/tools/git-push';
 import { gitPostMergeCleanupTool } from '../src/tools/git-post-merge-cleanup';
@@ -348,11 +349,47 @@ describe('bounded output', () => {
     const out = await runGitAuthed(['-c', 'alias.flood=!yes', 'flood'], repo, plan, 10000, { maxStdoutBytes: 1000 });
     expect(out).toMatchObject({ ok: false, truncated: true, stderr: 'output over 1000 bytes — stopped' });
     expect(out.stdout.length).toBeLessThanOrEqual(1000);
-    const err = await runGitAuthed(['-c', 'alias.flood=!yes >&2', 'flood'], repo, plan, 10000);
-    expect(err.ok).toBe(false);
-    expect(err.stderr.length).toBeLessThanOrEqual(64 * 1024);
+    // stderr kill is opt-in (the ls-remote probes use it) and says so explicitly.
+    const err = await runGitAuthed(['-c', 'alias.flood=!yes >&2', 'flood'], repo, plan, 10000, { maxStderrBytes: 1000 });
+    expect(err).toMatchObject({ ok: false, stderrTruncated: true, stderr: 'error output over 1000 bytes — stopped' });
     expect(Date.now() - started).toBeLessThan(5000);
   });
+
+  it('by default a large stderr never stops the command; only its tail is kept', async () => {
+    const repo = mkdtempSync(join(tmpdir(), 'git-cap-'));
+    sh(repo, 'init', '-q');
+    const plan = { ...planGitAuth(null, { forgejo: {}, gitlab: {} }, '/x'), secret: 'tok-0123456789abcdef' };
+    // ~500 KB of progress lines, a token cut across the dropped head, then the final message.
+    const script = `!i=0; while [ $i -lt 20000 ]; do echo "line $i of progress output" >&2; i=$((i+1)); done; echo 'last: failed for tok-0123456789abcdef' >&2; echo done`;
+    const r = await runGitAuthed(['-c', `alias.noisy=${script}`, 'noisy'], repo, plan, 30000);
+    expect(r.ok).toBe(true);
+    expect(r.stdout).toBe('done');
+    expect(r.stderr.startsWith('[…] line ')).toBe(true);
+    expect(r.stderr.endsWith('last: failed for ***')).toBe(true);
+    expect(Buffer.byteLength(r.stderr)).toBeLessThanOrEqual(STDERR_TAIL_BYTES + 16);
+    expect(r.stderrTruncated).toBeUndefined();
+  });
+
+  it('git_fetch of a remote with 2,500 new branches succeeds (stderr far over 64 KiB)', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'git-bigfetch-'));
+    const bare = join(root, 'remote.git');
+    sh(root, 'init', '-q', '--bare', '-b', 'main', bare);
+    const seed = join(root, 'seed');
+    sh(root, 'init', '-q', '-b', 'main', seed);
+    const sha = commit(seed, 'a.txt', 'init');
+    sh(seed, 'push', '-q', bare, 'main');
+    const work = join(root, 'work');
+    sh(root, 'clone', '-q', bare, work);
+    const lines = Array.from({ length: 2500 }, (_, i) => `create refs/heads/feature/branch-${String(i).padStart(5, '0')} ${sha}\n`).join('');
+    expect(Bun.spawnSync(['git', 'update-ref', '--stdin'], { cwd: bare, stdin: Buffer.from(lines) }).exitCode).toBe(0);
+    // Without -q, git writes one "* [new branch]" line per ref to stderr: well over 64 KiB.
+    const raw = Bun.spawnSync(['git', 'ls-remote', bare], { cwd: work });
+    expect(raw.stdout.toString().split('\n').length).toBeGreaterThan(2500);
+
+    const out = await gitFetchTool.execute({}, ctx(work));
+    expect(out).toBe('✓ fetched origin: 2500 new (no credentials)');
+    expect(sh(work, 'for-each-ref', '--count=3000', '--format=x', 'refs/remotes/origin/feature/').split('\n')).toHaveLength(2500);
+  }, 60000);
 
   it('a token cut at the cap is still redacted', async () => {
     const repo = mkdtempSync(join(tmpdir(), 'git-cap-'));
