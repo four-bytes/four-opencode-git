@@ -197,17 +197,18 @@ const MUTATING_TOOLS = [
   'forge_label_apply', // POST/PUT /issues/{n}/labels
   'forge_label_remove', // DELETE/PUT /issues/{n}/labels
   'forge_reaction_add', // POST /reactions
+  'forge_issue_edit', // PATCH issues/{n} (GitLab: PUT) — title/body
   'forge_workflow_dispatch', // POST /actions/workflows/{file}/dispatches — starts a CI run
   // provider-specific, always on
   'gh_branch_cleanup', // DELETE of merged remote branches when dry_run=false
   'gh_pr_comment', // gh api --method POST /issues/{pr}/comments
-  'gh_issue_edit', // gh issue edit (title/body/labels/assignees)
   'forgejo_repo_create', // POST /user/repos | /orgs/{org}/repos
   'forgejo_repo_archive', // PATCH archived
   'gitlab_mr_comment', // POST merge request notes
   // legacy profile (FOUR_GIT_LEGACY_TOOLS=1)
   'gh_issue_close',
   'gh_issue_create',
+  'gh_issue_edit', // gh issue edit (title/body)
   'gh_pr_create',
   'gh_pr_merge',
   'gh_pr_close',

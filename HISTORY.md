@@ -1,5 +1,17 @@
 # HISTORY — four-opencode-git
 
+## 0.12.0 — forge_issue_edit: edit the title and/or body of an issue (#108)
+- New `forge_issue_edit` (`src/tools/forge-issue-edit.ts`): `issue`, `title?`, `body?`, `repo`,
+  `backend`; at least one of `title`/`body`, an empty title is rejected. GitHub via
+  `gh api --method PATCH repos/{repo}/issues/{n}` (`-f` raw fields, no `@file` expansion), Forgejo via
+  `PATCH /repos/{repo}/issues/{n}`, GitLab via `PUT projects/{id}/issues/{iid}` (body → `description`).
+  Labels and assignees are not touched. Use case: retitling a Forgejo issue (#123, duplicate).
+- `gh_issue_edit` duplicates it and moves to the legacy profile (`FOUR_GIT_LEGACY_TOOLS=1`).
+- Classified `mutating` (withheld in read-only MCP mode). Registry counts 37 default / 62 legacy
+  (read-only 18 / 30).
+- Tests: `tests/forge-issue-edit.test.ts` (title only, body only, both, 404; Forgejo via mocked fetch,
+  GitHub via mocked `runGh`, restored after the file as in #118).
+
 ## 0.11.0 — forge_ci_runs / forge_ci_log: read CI runs and logs (#115)
 - New `forge_ci_runs`: newest runs, one line each (number, id, workflow, event, ref, short sha,
   status/conclusion, start, duration, url); filters `workflow`, `ref`, `sha` prefix, `event`, `status`,

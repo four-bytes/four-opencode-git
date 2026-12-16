@@ -70,9 +70,9 @@ describe('tool descriptions: both registry profiles', () => {
     expect(selectTools(registry, { readOnly: true }).registered).toHaveLength(18);
   });
 
-  test('legacy profile (FOUR_GIT_LEGACY_TOOLS=1) registers 61 tools (30 read-only)', () => {
+  test('legacy profile (FOUR_GIT_LEGACY_TOOLS=1) registers 62 tools (30 read-only)', () => {
     const registry = registryFor(true);
-    expect(Object.keys(registry)).toHaveLength(61);
+    expect(Object.keys(registry)).toHaveLength(62);
     expect(selectTools(registry, { readOnly: true }).registered).toHaveLength(30);
   });
 

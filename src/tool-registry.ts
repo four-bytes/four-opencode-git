@@ -34,6 +34,7 @@ import { gitlabMrCommentTool } from './tools/gitlab-mr-comment';
 import { gitlabMrStatusTool } from './tools/gitlab-mr-status';
 import { gitlabIssueListTool } from './tools/gitlab-issue-list';
 import { issueListTool } from './tools/issue-list';
+import { forgeIssueEditTool } from './tools/forge-issue-edit';
 import { forgeIssueCreateTool } from './tools/forge-issue-create';
 import { forgeIssueCloseTool } from './tools/forge-issue-close';
 import { forgeIssueGetTool } from './tools/forge-issue-get';
@@ -94,6 +95,7 @@ export function buildToolMap(legacyEnabled: boolean): Record<string, ToolDefinit
     issue_list: issueListTool,
     forge_issue_close: forgeIssueCloseTool,
     forge_issue_create: forgeIssueCreateTool,
+    forge_issue_edit: forgeIssueEditTool,
     forge_issue_get: forgeIssueGetTool,
     forge_issue_comment_list: forgeIssueCommentListTool,
     forge_issue_comment_create: forgeIssueCommentCreateTool,
@@ -121,7 +123,6 @@ export function buildToolMap(legacyEnabled: boolean): Record<string, ToolDefinit
     gh_branch_cleanup: ghBranchCleanupTool,
     gh_release_info: ghReleaseInfoTool,
     gh_pr_comment: ghPrCommentTool,
-    gh_issue_edit: ghIssueEditTool,
     forgejo_repo_list: forgejoRepoListTool,
     forgejo_repo_create: forgejoRepoCreateTool,
     forgejo_repo_archive: forgejoRepoArchiveTool,
@@ -140,6 +141,7 @@ export function buildToolMap(legacyEnabled: boolean): Record<string, ToolDefinit
           gh_pr_merge: ghPrMergeTool,
           gh_pr_close: ghPrCloseTool,
           gh_issue_view: ghIssueViewTool,
+          gh_issue_edit: ghIssueEditTool,
           gitlab_mr_create: gitlabMrCreateTool,
           gitlab_mr_status: gitlabMrStatusTool,
           gitlab_issue_list: gitlabIssueListTool,
