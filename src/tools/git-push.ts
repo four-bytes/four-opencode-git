@@ -3,7 +3,8 @@
 
 import { tool } from '@opencode-ai/plugin';
 import { describeAuth, gitAuthFor, looksLikeOption, runGitAuthed } from '../lib/git-auth';
-import { currentBranch, git, gitError, protectedLocalNames, short } from '../lib/git-write';
+import { protectedBranchesFor } from '../lib/default-branch';
+import { currentBranch, git, gitError, short } from '../lib/git-write';
 import { logDebugEvent } from '../lib/debug-logger';
 
 export const gitPushTool = tool({
@@ -22,9 +23,9 @@ export const gitPushTool = tool({
     const upMerge = (await git(['config', '--get', `branch.${branch}.merge`], cwd)).stdout;
     const remote = (args.remote as string | undefined)?.trim() || upRemote || 'origin';
     if (remote === '.' || looksLikeOption(remote)) return `✗ git_push: invalid remote "${remote}"`;
-    if ((await protectedLocalNames(cwd, remote)).has(branch)) {
-      return `✗ git_push: ${branch} is a default/protected branch — never pushed directly`;
-    }
+    const guarded = await protectedBranchesFor(cwd, remote);
+    if (!guarded.ok) return `✗ git_push ${branch}: ${guarded.error}`;
+    if (guarded.names.has(branch)) return `✗ git_push: ${branch} is a default/protected branch — never pushed directly`;
     // A branch created from origin/main may track it: pushing "upstream" would land on main.
     if (upMerge && (upMerge !== `refs/heads/${branch}` || (upRemote && upRemote !== remote))) {
       return `✗ git_push ${branch}: its upstream is ${upRemote || '?'} ${upMerge}, not ${remote} refs/heads/${branch} — refusing`;
@@ -33,7 +34,8 @@ export const gitPushTool = tool({
     const head = (await git(['rev-parse', 'HEAD'], cwd)).stdout;
     const tracking = `refs/remotes/${remote}/${branch}`;
     const old = (await git(['rev-parse', '--verify', '--quiet', tracking], cwd)).stdout;
-    const pushArgs = ['push', '--no-follow-tags', '--set-upstream'];
+    // --porcelain: one machine-readable status line per ref, independent of the locale.
+    const pushArgs = ['push', '--porcelain', '--no-follow-tags', '--set-upstream'];
     // Lease on the last fetched state; '' = the remote branch must not exist yet.
     if (args.force === true) pushArgs.push(`--force-with-lease=refs/heads/${branch}:${old}`);
     pushArgs.push(remote, `refs/heads/${branch}:refs/heads/${branch}`);
@@ -42,24 +44,29 @@ export const gitPushTool = tool({
     const plan = await gitAuthFor(cwd, remote, true);
     const r = await runGitAuthed(pushArgs, cwd, plan);
     const auth = describeAuth(plan);
-    if (!r.ok) {
-      const out = `${r.stderr}\n${r.stdout}`;
-      if (/stale info/i.test(out)) {
+    // `<flag>\t<from>:<to>\t<summary>`: * new, ' ' fast-forward, + forced, = up to date, ! rejected.
+    const status = r.stdout.split('\n').find((l) => /^[ *+=!-]\t/.test(l) && l.includes(`:refs/heads/${branch}\t`));
+    const flag = status?.[0];
+    const summary = status?.split('\t')[2] ?? '';
+    if (!r.ok || flag === '!') {
+      if (summary.includes('(stale info)')) {
         return `✗ git_push ${branch}: lease failed — ${remote}/${branch} changed since the last fetch; git_fetch and check, nothing pushed (${auth})`;
       }
-      if (/non-fast-forward|\[rejected\]|fetch first/i.test(out)) {
+      if (summary.includes('(non-fast-forward)') || summary.includes('(fetch first)')) {
         return `✗ git_push ${branch}: rejected — ${remote}/${branch} has commits this branch lacks; git_pull, or force:true to overwrite (${auth})`;
       }
+      if (summary) return `✗ git_push ${branch}: ${summary} (${auth})`;
       return `✗ git_push ${branch}: ${gitError(r)} (${auth})`;
     }
 
     let what: string;
-    if (!old) what = `new branch at ${short(head)}`;
-    else if (old === head) what = `already up to date at ${short(head)}`;
-    else if ((await git(['merge-base', '--is-ancestor', old, head], cwd)).ok) {
+    if (flag === '*' || !old) what = `new branch at ${short(head)}`;
+    else if (flag === '=') what = `already up to date at ${short(head)}`;
+    else if (flag === '+') what = `forced ${short(old)} → ${short(head)} (with lease)`;
+    else {
       const n = (await git(['rev-list', '--count', `${old}..${head}`], cwd)).stdout;
       what = `${short(old)} → ${short(head)} (${n} commit(s))`;
-    } else what = `forced ${short(old)} → ${short(head)} (with lease)`;
+    }
     return `✓ pushed ${branch} to ${remote}: ${what}, upstream ${remote}/${branch} (${auth})`;
   },
 });

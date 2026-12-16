@@ -184,7 +184,9 @@ export async function remoteUrl(cwd: string, remote: string, push = false): Prom
 
 /** Plan for a remote of the repo at `cwd`, reading the configured hosts. */
 export async function gitAuthFor(cwd: string, remote: string, push = false): Promise<GitAuthPlan> {
-  const url = await remoteUrl(cwd, remote, push);
+  // A URL given in place of a remote name is planned for itself.
+  const direct = !looksLikeOption(remote) && (/^[a-z][a-z0-9+.-]*:\/\//i.test(remote) || /^[^/@\s]+@[^:/\s]+:/.test(remote));
+  const url = (await remoteUrl(cwd, remote, push)) ?? (direct ? remote : null);
   return planGitAuth(url, { forgejo: forgejoVars(), gitlab: gitlabVars() }, askpassPath());
 }
 

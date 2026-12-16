@@ -3,6 +3,7 @@
 
 import { tool } from '@opencode-ai/plugin';
 import { looksLikeOption } from '../lib/git-auth';
+import { protectedBranchesFor } from '../lib/default-branch';
 import {
   currentBranch,
   defaultBranch,
@@ -10,7 +11,6 @@ import {
   git,
   gitError,
   localBranchExists,
-  protectedLocalNames,
   refExists,
   short,
   validBranchName,
@@ -33,7 +33,7 @@ export const gitPostMergeCleanupTool = tool({
   async execute(args, ctx) {
     const cwd = ctx.directory;
     const remote = (args.remote_name as string | undefined)?.trim() || 'origin';
-    if (looksLikeOption(remote)) return `✗ ${NAME}: invalid remote "${remote}"`;
+    if (remote === '.' || looksLikeOption(remote)) return `✗ ${NAME}: invalid remote "${remote}"`;
     const current = await currentBranch(cwd);
     const name = (args.branch as string | undefined)?.trim() || current;
     if (!name) return `✗ ${NAME}: HEAD is detached — give branch`;
@@ -41,7 +41,9 @@ export const gitPostMergeCleanupTool = tool({
 
     const def = await defaultBranch(cwd, remote);
     if (!def) return `✗ ${NAME} ${name}: no default branch found for ${remote}`;
-    if ((await protectedLocalNames(cwd, remote)).has(name)) return `✗ ${NAME}: ${name} is a default/protected branch — nothing to clean up`;
+    const guarded = await protectedBranchesFor(cwd, remote);
+    if (!guarded.ok) return `✗ ${NAME} ${name}: ${guarded.error}`;
+    if (guarded.names.has(name) || name === def) return `✗ ${NAME}: ${name} is a default/protected branch — nothing to clean up`;
     const dirty = await dirtyReason(cwd);
     if (dirty) return `✗ ${NAME} ${name}: ${dirty} — commit or stash first`;
 

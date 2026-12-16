@@ -17,6 +17,15 @@
   wildcard fetch refspec), runtime test that ssh receives a blank `SSH_ASKPASS` and
   `SSH_ASKPASS_REQUIRE=never`.
 - Tool counts: 44 default (18 read-only), 70 legacy (30 read-only).
+- Review hardening (before merge): the remote default branch is resolved live for commit, push and
+  cleanup (forge API for a forge-hosted origin, else `ls-remote --symref` through the auth path,
+  20 s), the cached `<remote>/HEAD` only adds to it; unresolvable → refused (fail safe). Commit
+  checks the branch's upstream remote; a URL/path remote is asked directly; `gitAuthFor` plans a
+  URL remote for itself. `git_post_merge_cleanup` rejects remote `.`. Commit and push no longer
+  read git's prose (locale): pre-checks by exit code, `--numstat`, `push --porcelain` flags. Tests:
+  default `trunk` with missing/stale/foreign HEAD, upstream remote, URL remote, fail safe, no
+  remote; deletion in `paths`; locale; push over real HTTPS (push URL decides the token, Basic auth
+  via askpass only, inherited askpass never run, token redacted from a server message).
 
 ## 0.16.0 — git write tools, part A (#124)
 - New, mutating (only with `--allow-write`): `git_fetch` (prune, optional ref), `git_pull`

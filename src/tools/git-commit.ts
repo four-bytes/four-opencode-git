@@ -2,16 +2,26 @@
 // Copyright (c) 2025-2026 Four Bytes
 
 import { tool } from '@opencode-ai/plugin';
-import { currentBranch, git, gitError, inProgressReason, protectedLocalNames, short } from '../lib/git-write';
+import { branchRemote, protectedBranchesFor } from '../lib/default-branch';
+import { currentBranch, git, gitError, inProgressReason, short } from '../lib/git-write';
 import { logDebugEvent } from '../lib/debug-logger';
 
 /** Co-author trailers and tool signatures: never written by this tool, refused in a message. */
 const SIGNATURE = /^\s*(?:co-authored-by\s*:|generated (?:with|by)\b)|🤖/im;
 
-/** `3 files changed, 10 insertions(+), 2 deletions(-)` → `3 files, +10 -2`. */
-function shortstat(line: string): string {
-  const n = (re: RegExp) => Number(line.match(re)?.[1] ?? 0);
-  return `${n(/(\d+) files? changed/)} file(s), +${n(/(\d+) insertions?/)} -${n(/(\d+) deletions?/)}`;
+/** `git show --numstat` lines (`added<TAB>deleted<TAB>path`, `-` for binary) → `2 file(s), +10 -2`. */
+function numstat(out: string): string {
+  let files = 0;
+  let added = 0;
+  let deleted = 0;
+  for (const line of out.split('\n')) {
+    const [a, d] = line.split('\t');
+    if (d === undefined) continue;
+    files++;
+    added += Number(a) || 0;
+    deleted += Number(d) || 0;
+  }
+  return `${files} file(s), +${added} -${deleted}`;
 }
 
 export const gitCommitTool = tool({
@@ -33,7 +43,10 @@ export const gitCommitTool = tool({
 
     const branch = await currentBranch(cwd);
     if (!branch) return '✗ git_commit: HEAD is detached — switch to a branch first';
-    if ((await protectedLocalNames(cwd)).has(branch)) return `✗ git_commit: ${branch} is a default/protected branch — commit on a feature branch`;
+    const remote = await branchRemote(cwd, branch);
+    const guarded = await protectedBranchesFor(cwd, remote);
+    if (!guarded.ok) return `✗ git_commit ${branch}: ${guarded.error}`;
+    if (guarded.names.has(branch)) return `✗ git_commit: ${branch} is a default/protected branch — commit on a feature branch`;
     const busy = await inProgressReason(cwd);
     if (busy) return `✗ git_commit ${branch}: ${busy} — finish or abort it first`;
 
@@ -42,8 +55,11 @@ export const gitCommitTool = tool({
     if (paths.length > 0) {
       const added = await git(['add', '--all', '--', ...paths], cwd);
       if (!added.ok) return `✗ git_commit ${branch}: ${gitError(added)}`;
+      if ((await git(['diff', '--cached', '--quiet', '--', ...paths], cwd)).ok) return `✗ git_commit ${branch}: nothing to commit`;
       commitArgs = ['commit', '--quiet', `--message=${message}`, '--only', '--', ...paths];
     } else if (all) {
+      const unchanged = (await git(['diff', '--quiet'], cwd)).ok && (await git(['diff', '--cached', '--quiet'], cwd)).ok;
+      if (unchanged) return `✗ git_commit ${branch}: nothing to commit`;
       commitArgs = ['commit', '--quiet', '--all', `--message=${message}`];
     } else {
       const staged = await git(['diff', '--cached', '--quiet'], cwd);
@@ -54,12 +70,10 @@ export const gitCommitTool = tool({
     const before = (await git(['rev-parse', '--verify', '--quiet', 'HEAD'], cwd)).stdout;
     const r = await git(commitArgs, cwd);
     const after = (await git(['rev-parse', '--verify', '--quiet', 'HEAD'], cwd)).stdout;
-    if (!r.ok || after === before) {
-      const nothing = r.ok || /nothing (?:to commit|added)|no changes added/i.test(`${r.stdout}\n${r.stderr}`);
-      return `✗ git_commit ${branch}: ${nothing ? 'nothing to commit' : gitError(r)}`;
-    }
-    const stat = await git(['show', '--shortstat', '--format=', 'HEAD'], cwd);
+    if (!r.ok) return `✗ git_commit ${branch}: ${gitError(r)}`;
+    if (after === before) return `✗ git_commit ${branch}: nothing to commit`;
+    const stat = await git(['show', '--numstat', '--format=', 'HEAD'], cwd);
     const subject = message.split('\n')[0];
-    return `✓ committed ${short(after)} on ${branch}: ${subject} (${shortstat(stat.stdout)})`;
+    return `✓ committed ${short(after)} on ${branch}: ${subject} (${numstat(stat.stdout)})`;
   },
 });

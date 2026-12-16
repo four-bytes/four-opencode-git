@@ -5,7 +5,7 @@
 // repositories: a bare "remote" plus clones in a temp dir. No network, no forge.
 
 import { afterEach, describe, expect, it } from 'bun:test';
-import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gitCommitTool } from '../src/tools/git-commit';
@@ -67,15 +67,21 @@ afterEach(() => {
 describe('git_commit', () => {
   it('paths: stages and commits exactly those paths (new, changed, deleted), the message verbatim', async () => {
     const { work } = setup();
+    commit(work, 'gone.txt', 'g\n', 'add gone');
+    commit(work, 'keep.txt', 'k\n', 'add keep');
+    rmSync(join(work, 'gone.txt'));
+    writeFileSync(join(work, 'keep.txt'), 'unstaged change\n'); // tracked, changed, not listed
     writeFileSync(join(work, 'new.txt'), 'n\n');
     writeFileSync(join(work, 'a.txt'), 'changed\n');
     writeFileSync(join(work, 'other.txt'), 'o\n');
     sh(work, 'add', 'other.txt'); // staged, but not part of this commit
-    const out = await run(gitCommitTool, { message: 'feat: add new\n\nBody line.', paths: ['new.txt', 'a.txt'] }, work);
-    expect(out).toMatch(/^✓ committed [0-9a-f]{7} on feat\/x: feat: add new \(2 file\(s\), \+2 -1\)$/);
+    const out = await run(gitCommitTool, { message: 'feat: add new\n\nBody line.', paths: ['new.txt', 'a.txt', 'gone.txt'] }, work);
+    expect(out).toMatch(/^✓ committed [0-9a-f]{7} on feat\/x: feat: add new \(3 file\(s\), \+2 -2\)$/);
     expect(sh(work, 'log', '-1', '--format=%B')).toBe('feat: add new\n\nBody line.');
-    expect(sh(work, 'show', '--name-only', '--format=', 'HEAD').split('\n').sort()).toEqual(['a.txt', 'new.txt']);
+    expect(sh(work, 'show', '--name-status', '--format=', 'HEAD').split('\n').sort()).toEqual(['A\tnew.txt', 'D\tgone.txt', 'M\ta.txt']);
+    // Paths not listed keep their state: staged stays staged, unstaged stays unstaged.
     expect(sh(work, 'diff', '--cached', '--name-only')).toBe('other.txt');
+    expect(sh(work, 'diff', '--name-only')).toBe('keep.txt');
   });
 
   it('all: commits tracked changes, never untracked files; default: commits what is staged', async () => {
@@ -234,6 +240,12 @@ describe('git_post_merge_cleanup', () => {
     expect(sh(work, 'rev-parse', 'feat/x')).toBe(tip);
   });
 
+  it('refuses remote_name "." (no remote: the fast-forward would silently be skipped)', async () => {
+    const { work } = setup();
+    expect(await run(gitPostMergeCleanupTool, { remote_name: '.' }, work)).toBe('✗ git_post_merge_cleanup: invalid remote "."');
+    expect(sh(work, 'branch', '--show-current')).toBe('feat/x');
+  });
+
   it('refuses when the default branch is checked out in another worktree', async () => {
     const { root, work } = setup();
     sh(work, 'switch', '-q', 'main');
@@ -242,5 +254,119 @@ describe('git_post_merge_cleanup', () => {
     expect(await run(gitPostMergeCleanupTool, {}, wt)).toBe(
       `✗ git_post_merge_cleanup feat/x: main is checked out in ${work} — run the cleanup there, then git_worktree remove this one`
     );
+  });
+});
+
+/** Remote whose default branch is `trunk`, so main/master protection alone would not catch it. */
+function trunkSetup(): { root: string; bare: string; work: string } {
+  const root = mkdtempSync(join(tmpdir(), 'git-trunk-'));
+  const bare = join(root, 'remote.git');
+  sh(root, 'init', '-q', '--bare', '-b', 'trunk', bare);
+  const seed = join(root, 'seed');
+  sh(root, 'init', '-q', '-b', 'trunk', seed);
+  commit(seed, 'a.txt', 'a\n', 'init');
+  sh(seed, 'push', '-q', bare, 'trunk');
+  const work = join(root, 'work');
+  sh(root, 'clone', '-q', bare, work);
+  sh(work, 'config', 'user.name', 't');
+  sh(work, 'config', 'user.email', 't@example.test');
+  return { root, bare, work };
+}
+
+describe('protected remote default branch, resolved live', () => {
+  it('missing origin/HEAD: commit and push on trunk are refused (ls-remote --symref)', async () => {
+    const { bare, work } = trunkSetup();
+    sh(work, 'remote', 'set-head', 'origin', '-d');
+    writeFileSync(join(work, 'a.txt'), 'changed\n');
+    expect(await run(gitCommitTool, { message: 'x', all: true }, work)).toBe(
+      '✗ git_commit: trunk is a default/protected branch — commit on a feature branch'
+    );
+    sh(work, 'commit', '-q', '-am', 'local');
+    const before = sh(bare, 'rev-parse', 'refs/heads/trunk');
+    expect(await run(gitPushTool, {}, work)).toBe('✗ git_push: trunk is a default/protected branch — never pushed directly');
+    expect(sh(bare, 'rev-parse', 'refs/heads/trunk')).toBe(before);
+  });
+
+  it('stale origin/HEAD pointing elsewhere: the live default still protects trunk', async () => {
+    const { work } = trunkSetup();
+    sh(work, 'update-ref', 'refs/remotes/origin/old', 'HEAD');
+    sh(work, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/old');
+    writeFileSync(join(work, 'a.txt'), 'changed\n');
+    expect(await run(gitCommitTool, { message: 'x', all: true }, work)).toBe(
+      '✗ git_commit: trunk is a default/protected branch — commit on a feature branch'
+    );
+  });
+
+  it('commit checks the branch\'s upstream remote, not origin', async () => {
+    const { root, bare, work } = trunkSetup();
+    // origin now points to a repo whose default is main; trunk's upstream is `up` (default trunk).
+    const otherBare = join(root, 'other.git');
+    sh(root, 'init', '-q', '--bare', '-b', 'main', otherBare);
+    sh(work, 'remote', 'rename', 'origin', 'up');
+    sh(work, 'remote', 'add', 'origin', otherBare);
+    expect(sh(work, 'config', '--get', 'branch.trunk.remote')).toBe('up');
+    writeFileSync(join(work, 'a.txt'), 'changed\n');
+    expect(await run(gitCommitTool, { message: 'x', all: true }, work)).toBe(
+      '✗ git_commit: trunk is a default/protected branch — commit on a feature branch'
+    );
+    expect(bare).toBeTruthy();
+  });
+
+  it('remote given as a path/URL: push asks that remote for its default', async () => {
+    const { bare, work } = trunkSetup();
+    sh(work, 'branch', '--unset-upstream');
+    sh(work, 'commit', '-q', '--allow-empty', '-m', 'local');
+    expect(await run(gitPushTool, { remote: bare }, work)).toBe('✗ git_push: trunk is a default/protected branch — never pushed directly');
+  });
+
+  it('fails safe: an unreachable remote without a cached HEAD refuses the commit', async () => {
+    const { work } = setup();
+    sh(work, 'remote', 'set-head', 'origin', '-d');
+    sh(work, 'remote', 'set-url', 'origin', join(work, 'no-such-remote.git'));
+    writeFileSync(join(work, 'a.txt'), 'changed\n');
+    expect(await run(gitCommitTool, { message: 'x', all: true }, work)).toBe(
+      '✗ git_commit feat/x: cannot determine the default branch of origin (remote unreachable, no cached origin/HEAD) — refusing'
+    );
+  });
+
+  it('a repository without any remote protects main and master only', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'git-noremote-'));
+    sh(dir, 'init', '-q', '-b', 'main');
+    commit(dir, 'a.txt', 'a\n', 'init');
+    sh(dir, 'config', 'user.name', 't');
+    sh(dir, 'config', 'user.email', 't@example.test');
+    sh(dir, 'switch', '-q', '-c', 'feat/local');
+    writeFileSync(join(dir, 'a.txt'), 'b\n');
+    expect(await run(gitCommitTool, { message: 'local work', all: true }, dir)).toMatch(/^✓ committed [0-9a-f]{7} on feat\/local/);
+  });
+});
+
+describe('locale independence', () => {
+  it('commit and push results do not depend on translated git output', async () => {
+    // Real translations need a git build with gettext catalogs; where they exist this runs
+    // translated, elsewhere it still pins that only exit codes and --porcelain flags are read.
+    const saved = { LANGUAGE: process.env.LANGUAGE, LC_ALL: process.env.LC_ALL, LANG: process.env.LANG };
+    Object.assign(process.env, { LANGUAGE: 'de', LC_ALL: 'de_DE.UTF-8', LANG: 'de_DE.UTF-8' });
+    try {
+      const { work, other } = setup();
+      expect(await run(gitCommitTool, { message: 'x', all: true }, work)).toBe('✗ git_commit feat/x: nothing to commit');
+      writeFileSync(join(work, 'f.txt'), 'f\n');
+      expect(await run(gitCommitTool, { message: 'x', paths: ['f.txt'] }, work)).toContain('(1 file(s), +1 -0)');
+      expect(await run(gitCommitTool, { message: 'x', paths: ['f.txt'] }, work)).toBe('✗ git_commit feat/x: nothing to commit');
+      expect(await run(gitPushTool, {}, work)).toContain(': new branch at ');
+      expect(await run(gitPushTool, {}, work)).toContain(': already up to date at ');
+      sh(other, 'fetch', '-q', 'origin');
+      sh(other, 'switch', '-q', 'feat/x');
+      commit(other, 'o.txt', 'o\n', 'theirs');
+      sh(other, 'push', '-q', 'origin', 'feat/x');
+      sh(work, 'commit', '-q', '--allow-empty', '-m', 'mine');
+      expect(await run(gitPushTool, {}, work)).toStartWith('✗ git_push feat/x: rejected — origin/feat/x has commits');
+      expect(await run(gitPushTool, { force: true }, work)).toStartWith('✗ git_push feat/x: lease failed');
+    } finally {
+      for (const [k, v] of Object.entries(saved)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
   });
 });

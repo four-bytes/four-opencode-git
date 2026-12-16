@@ -123,7 +123,10 @@ They refuse a doubtful state instead of guessing.
   another worktree; never resets or forces. `forge_pr_merge` points to it after a merge.
 
 Protected branches (never committed to, pushed to or deleted): `main`, `master`, the remote's
-default branch, plus `FOUR_GIT_PROTECTED_BRANCHES` (comma-separated, e.g. `develop`).
+default branch, plus `FOUR_GIT_PROTECTED_BRANCHES` (comma-separated, e.g. `develop`). For commit,
+push and cleanup the default is asked live — forge API for a forge-hosted `origin`, else
+`git ls-remote --symref` — for the branch's upstream remote (commit) or the push target; the cached
+`<remote>/HEAD` only adds to it. If neither answers, the tool refuses.
 
 **Credentials for fetch/pull** — never the credential helper, so no browser or OAuth prompt:
 `-c credential.helper=`, `-c core.askPass=`, `GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never`,
