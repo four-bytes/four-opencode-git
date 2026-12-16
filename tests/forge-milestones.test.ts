@@ -285,7 +285,7 @@ describe('milestones — Forgejo', () => {
 });
 
 describe('milestones — GitHub', () => {
-  const gh = { backend: 'github', repo: 'a/b' };
+  const gh = { backend: 'github', repo: 'a/b' } as const;
   beforeEach(() => runGhMock.mockReset());
 
   it('lists milestones with the state filter', async () => {
