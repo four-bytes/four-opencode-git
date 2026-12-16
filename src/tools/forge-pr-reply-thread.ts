@@ -5,10 +5,12 @@ import { tool } from '@opencode-ai/plugin';
 import { resolveForgeContext, type Backend } from '../lib/forge-resolver';
 import { replyToGhReviewThread } from '../lib/gh-reviews';
 import { logDebugEvent } from '../lib/debug-logger';
+import { getGitLabConfig } from '../lib/gitlab-utils';
+import { replyGitlabThread } from '../lib/gitlab-discussions';
 
 export const forgePrReplyThreadTool = tool({
   description:
-    'Reply inside an existing inline review thread (REST POST /pulls/{pr}/comments/{commentId}/replies) — the first half of the reply-then-resolve workflow; the body is a tool argument, no shell. Replying does NOT resolve the thread, use forge_pr_resolve_thread afterwards. commentId must be the **first** (top-level) comment id of the thread — the `reply target` printed by forge_pr_threads; replies to replies are not supported by the GitHub API. Detects GitHub from the origin remote (override with backend); GitLab/Forgejo are not supported yet.',
+    'Reply inside an existing inline review thread (REST POST /pulls/{pr}/comments/{commentId}/replies) — the first half of the reply-then-resolve workflow; the body is a tool argument, no shell. Replying does NOT resolve the thread, use forge_pr_resolve_thread afterwards. commentId must be the **first** (top-level) comment id of the thread — the `reply target` printed by forge_pr_threads; replies to replies are not supported by the GitHub API. On GitLab commentId is the discussion id printed by forge_pr_threads (POST .../discussions/{id}/notes). Detects GitHub/GitLab from the origin remote (override with backend); Forgejo is not supported yet.',
   args: {
     pr: tool.schema.number().describe('PR number the thread belongs to'),
     commentId: tool.schema
@@ -37,9 +39,15 @@ export const forgePrReplyThreadTool = tool({
 
       logDebugEvent('forge_pr_reply_thread.target', { backend, repo: target });
 
-      if (backend !== 'github') {
-        return `${backend === 'gitlab' ? 'GitLab merge request' : 'Forgejo'} review-thread replies are not supported yet.`;
+      if (backend === 'gitlab') {
+        const cfg = getGitLabConfig(cwd);
+        if (!cfg.ok) return cfg.message;
+        const reply = await replyGitlabThread(target!, pr, commentId, body, cfg.config);
+        if (!reply.ok) return `Error replying to review thread: ${reply.error}`;
+        logDebugEvent('forge_pr_reply_thread.done', { commentId: reply.noteId });
+        return `✓ Reply posted on MR !${pr} as note ${reply.noteId} in discussion ${commentId}. The thread stays open until forge_pr_resolve_thread is called.`;
       }
+      if (backend !== 'github') return 'Forgejo review-thread replies are not supported yet.';
 
       const reply = await replyToGhReviewThread(target!, pr, commentId, body, cwd);
       logDebugEvent('forge_pr_reply_thread.done', { commentId: reply.commentId });

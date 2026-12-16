@@ -50,11 +50,17 @@ describe('forge_pr_review', () => {
 });
 
 describe('forge_pr_comments', () => {
-  it('reports GitLab comments as not supported', async () => {
-    const output = await forgePrCommentsTool.execute(
-      { pr: 1, backend: 'gitlab', repo: 'g/p' },
-      ctx as any
-    );
-    expect(output).toContain('not supported');
+  it('routes GitLab to the merge request discussions (#126) without throwing', async () => {
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async () => Response.json([])) as unknown as typeof fetch;
+    try {
+      const output = await forgePrCommentsTool.execute(
+        { pr: 1, backend: 'gitlab', repo: 'g/p' },
+        ctx as any
+      );
+      expect(output).not.toContain('not supported');
+    } finally {
+      globalThis.fetch = realFetch;
+    }
   });
 });

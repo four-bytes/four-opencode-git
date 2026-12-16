@@ -4,6 +4,7 @@
 import { tool } from '@opencode-ai/plugin';
 import { getGitLabConfig, getGitLabProjectId, gitlabApi } from '../lib/gitlab-utils';
 import { logDebugEvent } from '../lib/debug-logger';
+import { formatGitlabReviewLines, gitlabProjectPath } from '../lib/gitlab-discussions';
 
 // ────────────────────────────────────────────────────────────────
 // Core — reusable, takes an already-resolved project id
@@ -18,9 +19,12 @@ export async function getGitlabMrStatus(
   const cfg = getGitLabConfig(cwd);
   if (!cfg.ok) return cfg.message;
 
-  const result = await gitlabApi(`projects/${projectId}/merge_requests/${iid}`, cfg.config);
+  const project = gitlabProjectPath(projectId);
+  const result = await gitlabApi(`projects/${project}/merge_requests/${iid}`, cfg.config);
 
   if (!result.ok) return `Failed to get MR: ${result.error}`;
+
+  const approvals = await gitlabApi(`projects/${project}/merge_requests/${iid}/approvals`, cfg.config);
 
   const mr = result.data;
   const lines = [
@@ -29,6 +33,7 @@ export async function getGitlabMrStatus(
     `  Mergeable: ${mr.merge_status}`,
     `  Source:    ${mr.source_branch} → ${mr.target_branch}`,
     `  Author:    ${mr.author?.name || 'unknown'}`,
+    ...formatGitlabReviewLines(mr, approvals.ok ? approvals.data : null),
     mr.web_url ? `  URL:       ${mr.web_url}` : '',
   ];
   return lines.filter(Boolean).join('\n');
@@ -39,7 +44,7 @@ export async function getGitlabMrStatus(
 // ────────────────────────────────────────────────────────────────
 
 export const gitlabMrStatusTool = tool({
-  description: 'Check GitLab merge request status — state, mergeability, approvals, CI pipeline.',
+  description: 'Check GitLab merge request status — state, mergeability, blocking threads, reviewers, approvals.',
 
   args: {
     mrIid: tool.schema

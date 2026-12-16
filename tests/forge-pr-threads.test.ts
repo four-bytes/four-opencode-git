@@ -189,10 +189,10 @@ describe('forge_pr_threads', () => {
 
   it('reports non-GitHub backends as unsupported instead of guessing', async () => {
     const output = await forgePrThreadsTool.execute(
-      { pr: PR, repo: 'g/p', backend: 'gitlab' },
+      { pr: PR, repo: 'o/r', backend: 'forgejo' },
       ctx
     );
-    expect(output).toBe('GitLab merge request review threads are not supported yet.');
+    expect(output).toBe('Forgejo review threads are not supported yet.');
     expect(runGhMock).not.toHaveBeenCalled();
   });
 });
