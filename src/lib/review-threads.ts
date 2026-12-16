@@ -80,8 +80,13 @@ export function parseThreadFilter(args: ThreadArgs): { ok: true; filter: ThreadF
   let sinceRaw: string | null = null;
   if (typeof args.since === 'string' && args.since.trim() !== '') {
     sinceRaw = args.since.trim();
-    since = Date.parse(sinceRaw);
-    if (Number.isNaN(since)) return { ok: false, error: `since is not an ISO date: ${sinceRaw}` };
+    since = parseIsoInstant(sinceRaw);
+    if (since === null) {
+      return {
+        ok: false,
+        error: `since is not an ISO 8601 date (YYYY-MM-DD or YYYY-MM-DDThh:mm[:ss][Z|±hh:mm]): ${sinceRaw}`,
+      };
+    }
   }
 
   const author =
@@ -91,6 +96,43 @@ export function parseThreadFilter(args: ThreadArgs): { ok: true; filter: ThreadF
   return { ok: true, filter: { state, since, sinceRaw, author, path } };
 }
 
+const ISO_INSTANT =
+  /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(Z|[+-]\d{2}:?\d{2})?)?$/i;
+
+/**
+ * Strict ISO 8601 date or timestamp → epoch ms, `null` when invalid (#132).
+ * Calendar-checked (`2026-02-30` is rejected, not rolled over); a date alone
+ * is UTC midnight, a timestamp without `Z`/offset is read as UTC — so the
+ * result never depends on the server's time zone.
+ */
+export function parseIsoInstant(raw: string): number | null {
+  const m = ISO_INSTANT.exec(raw.trim());
+  if (!m) return null;
+  const [, y, mo, d, h = '0', mi = '0', s = '0', frac = '', zone] = m;
+  const year = Number(y), month = Number(mo), day = Number(d);
+  const hour = Number(h), minute = Number(mi), second = Number(s);
+  if (month < 1 || month > 12 || hour > 23 || minute > 59 || second > 59) return null;
+  const date = new Date(Date.UTC(year, month - 1, day));
+  if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) return null;
+
+  let offsetMinutes = 0;
+  if (zone && zone.toUpperCase() !== 'Z') {
+    const z = /^([+-])(\d{2}):?(\d{2})$/.exec(zone)!;
+    const oh = Number(z[2]), om = Number(z[3]);
+    if (oh > 23 || om > 59) return null;
+    offsetMinutes = (z[1] === '-' ? -1 : 1) * (oh * 60 + om);
+  }
+  const ms = frac ? Math.floor(Number(`0.${frac}`) * 1000) : 0;
+  return Date.UTC(year, month - 1, day, hour, minute, second, ms) - offsetMinutes * 60_000;
+}
+
+/** `path` matches the filter exactly or lies below it (prefix at a `/` boundary, #132). */
+export function pathMatches(path: string, filter: string): boolean {
+  const base = filter.replace(/\/+$/, '');
+  if (base === '') return true;
+  return path === base || path.startsWith(`${base}/`);
+}
+
 /** Filters other than the default (`state: open`) are "custom"; the default text output stays unchanged. */
 export function hasCustomFilter(f: ThreadFilter): boolean {
   return f.since !== null || f.author !== null || f.path !== null || f.state === 'resolved';
@@ -98,7 +140,7 @@ export function hasCustomFilter(f: ThreadFilter): boolean {
 
 /** since/author/path only; the state split is the caller's (text mode reports hidden resolved threads). */
 export function matchesContent(t: FilterableThread, f: ThreadFilter): boolean {
-  if (f.path !== null && (t.path === null || !(t.path === f.path || t.path.startsWith(f.path)))) return false;
+  if (f.path !== null && (t.path === null || !pathMatches(t.path, f.path))) return false;
   if (f.author !== null && !t.comments.some((c) => c.author.toLowerCase() === f.author)) return false;
   if (f.since !== null) {
     const since = f.since;

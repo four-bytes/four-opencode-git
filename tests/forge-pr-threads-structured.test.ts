@@ -18,7 +18,7 @@ mock.module('../src/lib/gh-utils', () => ({
 import { forgePrThreadsTool } from '../src/tools/forge-pr-threads';
 import { ghReviewThreads } from '../src/lib/gh-reviews';
 import { gitlabReviewThreads } from '../src/lib/gitlab-discussions';
-import { deriveSeverity, parseThreadFilter } from '../src/lib/review-threads';
+import { deriveSeverity, parseIsoInstant, parseThreadFilter, pathMatches } from '../src/lib/review-threads';
 import { ALL_DISCUSSIONS, INLINE_OPEN } from './fixtures/gitlab-mr-discussions';
 import { GH_PR, ghPayload } from './fixtures/gh-review-threads';
 
@@ -188,7 +188,7 @@ describe('format=structured', () => {
   it('GitLab: an unreadable MR head prints outdated unknown', async () => {
     const ctx = gitlabCtx();
     stubGitlab(REVIEW_MR, {});
-    const out = await forgePrThreadsTool.execute({ pr: 1069, format: 'structured', path: 'src/B' }, ctx);
+    const out = await forgePrThreadsTool.execute({ pr: 1069, format: 'structured', path: 'src/B.php' }, ctx);
     expect(out).toContain('outdated  unknown');
   });
 
@@ -237,7 +237,7 @@ describe('filters', () => {
     expect(parseThreadFilter({ include_resolved: true, state: 'open' })).toMatchObject({ ok: true, filter: { state: 'open' } });
     expect(parseThreadFilter({ include_resolved: true })).toMatchObject({ ok: true, filter: { state: 'all' } });
     expect(await forgePrThreadsTool.execute({ ...GH, since: 'yesterday' }, ghCtx)).toBe(
-      'Error reading review threads: since is not an ISO date: yesterday'
+      'Error reading review threads: since is not an ISO 8601 date (YYYY-MM-DD or YYYY-MM-DDThh:mm[:ss][Z|±hh:mm]): yesterday'
     );
     expect(runGhMock).not.toHaveBeenCalled();
   });
@@ -254,5 +254,117 @@ describe('deriveSeverity', () => {
     expect(deriveSeverity('Important to note that')).toBe('');
     expect(deriveSeverity('This is important')).toBe('');
     expect(deriveSeverity('')).toBe('');
+  });
+});
+
+describe('#132 review follow-ups', () => {
+  it('since is strict ISO: invalid values fail before any request', async () => {
+    for (const bad of ['12/14/2026', '2026-02-30', '2026-13-01', '2026-12-14T25:00', '2026-12-14T10:00+24:00', '14.12.2026', '2026-12-14 garbage']) {
+      expect(parseIsoInstant(bad)).toBeNull();
+      const out = await forgePrThreadsTool.execute({ ...GH, since: bad }, ghCtx);
+      expect(out).toStartWith('Error reading review threads: since is not an ISO 8601 date');
+    }
+    expect(runGhMock).not.toHaveBeenCalled();
+  });
+
+  it('since does not depend on the time zone: date = UTC midnight, timestamp without offset = UTC', () => {
+    expect(parseIsoInstant('2026-12-14')).toBe(Date.UTC(2026, 11, 14));
+    expect(parseIsoInstant('2026-12-14T10:30')).toBe(Date.UTC(2026, 11, 14, 10, 30));
+    expect(parseIsoInstant('2026-12-14T10:30:15.250Z')).toBe(Date.UTC(2026, 11, 14, 10, 30, 15, 250));
+    expect(parseIsoInstant('2026-12-14T10:30:00+01:00')).toBe(Date.UTC(2026, 11, 14, 9, 30));
+    expect(parseIsoInstant('2026-12-14T10:30:00-0530')).toBe(Date.UTC(2026, 11, 14, 16, 0));
+    expect(parseIsoInstant('2024-02-29')).toBe(Date.UTC(2024, 1, 29));
+    expect(parseIsoInstant('2026-02-29')).toBeNull();
+    const tz = process.env.TZ;
+    try {
+      process.env.TZ = 'America/Los_Angeles';
+      expect(parseIsoInstant('2026-12-14T10:30')).toBe(Date.UTC(2026, 11, 14, 10, 30));
+    } finally {
+      process.env.TZ = tz;
+    }
+  });
+
+  it('path matches exactly or below a directory, never a sibling name', async () => {
+    expect(pathMatches('src/foo/x.ts', 'src/foo')).toBe(true);
+    expect(pathMatches('src/foo/x.ts', 'src/foo/')).toBe(true);
+    expect(pathMatches('src/foo', 'src/foo')).toBe(true);
+    expect(pathMatches('src/foobar.ts', 'src/foo')).toBe(false);
+    const out = await forgePrThreadsTool.execute({ ...GH, path: 'src/Serv' }, ghCtx);
+    expect(out.split('\n')[0]).toBe('GH PR #7 — 0 review thread(s) · filter state=open path=src/Serv');
+  });
+
+  it('GitLab general comments print reply_to -, resolvable threads their discussion id', async () => {
+    const ctx = gitlabCtx();
+    stubGitlab(REVIEW_MR, { diff_refs: { head_sha: 'head9' } });
+    const out = await forgePrThreadsTool.execute({ pr: 1069, format: 'structured', state: 'all' }, ctx);
+    expect(out).toContain('thread    d-general\nstate     comment\noutdated  no\npath      -\nline      -\ncommit    -\nseverity  -\nreply_to  -');
+    expect(out).toContain('reply_to  d-new');
+    expect(gitlabReviewThreads(REVIEW_MR, 'head9').find((t) => t.id === 'd-general')!.replyTarget).toBeNull();
+  });
+
+  it('GitLab: a failed MR request or an empty head sha leaves outdated unknown', async () => {
+    const ctx = gitlabCtx();
+    globalThis.fetch = (async (url: string) =>
+      String(url).includes('/discussions')
+        ? Response.json(REVIEW_MR)
+        : Response.json({ message: '404 Not found' }, { status: 404 })) as unknown as typeof fetch;
+    const failed = await forgePrThreadsTool.execute({ pr: 1069, format: 'structured', path: 'src/B.php' }, ctx);
+    expect(failed).toContain('thread    d-new');
+    expect(failed).toContain('outdated  unknown');
+
+    stubGitlab(REVIEW_MR, { diff_refs: { head_sha: '' }, sha: '' });
+    const empty = await forgePrThreadsTool.execute({ pr: 1069, format: 'structured', path: 'src/B.php' }, ctx);
+    expect(empty).toContain('outdated  unknown');
+
+    stubGitlab(REVIEW_MR, { diff_refs: { head_sha: '' }, sha: 'head9' });
+    const fallback = await forgePrThreadsTool.execute({ pr: 1069, format: 'structured', path: 'src/B.php' }, ctx);
+    expect(fallback).toContain('outdated  no');
+  });
+});
+
+describe('#132 count caps', () => {
+  const capped = (patch: Record<string, unknown>) =>
+    runGhMock.mockImplementation(async () => JSON.stringify({ data: { repository: { pullRequest: { ...GH_PR, ...patch } } } }));
+
+  it('GitHub: a thread with more comments than read is marked per thread and in the header', async () => {
+    const [, newThread, ...rest] = GH_PR.reviewThreads.nodes;
+    capped({
+      reviewThreads: {
+        totalCount: 3,
+        nodes: [GH_PR.reviewThreads.nodes[0], { ...newThread, comments: { ...newThread!.comments, totalCount: 130 } }, ...rest],
+      },
+    });
+    const out = await forgePrThreadsTool.execute({ ...GH, format: 'structured' }, ghCtx);
+    expect(out).toContain('  truncated thread PRRT_new: first 2 of 130 comments');
+    expect(out).toContain('thread    PRRT_new');
+    expect(out).toContain('comments  2 of 130 (truncated)');
+    const text = await forgePrThreadsTool.execute({ ...GH }, ghCtx);
+    expect(text).toContain('    [comments truncated: first 2 of 130 read]');
+  });
+
+  it('GitHub: conversation comments and reviews above 100 are marked', async () => {
+    capped({ comments: { ...GH_PR.comments, totalCount: 140 }, reviews: { ...GH_PR.reviews, totalCount: 120 } });
+    const out = await forgePrThreadsTool.execute({ ...GH, format: 'structured', state: 'all' }, ghCtx);
+    expect(out).toContain('  truncated reviews: first 2 of 120; comments: first 1 of 140');
+  });
+
+  it('GitLab: a discussion list cut at 10 pages is marked in structured mode', async () => {
+    const ctx = gitlabCtx();
+    const page = Array.from({ length: 100 }, (_, i) => ({ ...REVIEW_MR[1], id: `d${i}` }));
+    const urls = stubGitlab(page, { diff_refs: { head_sha: 'head9' } });
+    const out = await forgePrThreadsTool.execute({ pr: 1069, format: 'structured', since: '2027-01-01' }, ctx);
+    expect(urls.filter((u) => u.includes('/discussions'))).toHaveLength(10);
+    expect(out).toContain('  total     1000 (1000 open, 0 resolved, 0 general)');
+    expect(out).toContain('  truncated discussions: first 10 pages of 100');
+  });
+
+  it('GitHub text under a filter: the cap counts threads read, not threads shown', async () => {
+    const filtered = await forgePrThreadsTool.execute({ ...GH, author: 'robby' }, ghCtx);
+    expect(filtered).not.toContain('truncated');
+    capped({ reviewThreads: { ...GH_PR.reviewThreads, totalCount: 150 } });
+    const cut = await forgePrThreadsTool.execute({ ...GH, author: 'robby' }, ghCtx);
+    expect(cut.split('\n')[0]).toBe(
+      'GH PR #7 — 1 review thread(s) (thread list truncated: first 3 of 150 read) · filter state=open author=robby'
+    );
   });
 });

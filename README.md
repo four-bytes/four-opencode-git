@@ -142,7 +142,8 @@ entries (`limit`) and the pagination caps, which are marked when they cut; never
   GitLab: resolvable MR discussions (up to 10 pages of 100); the discussion id is both the
   resolve handle and the reply target. Filters (#129), combinable, for both formats:
   `state` (`open` default / `resolved` / `all`; `include_resolved` stays as alias of `all`),
-  `since` (ISO date: threads with a comment at or after it), `author`, `path` (prefix).
+  `since` (strict ISO 8601 date or timestamp, UTC unless an offset is given: threads with a comment
+  at or after it), `author`, `path` (exact file or directory prefix at a `/` boundary).
   `format: "structured"` prints a fixed key/value work list (see below)
 - `forge_pr_resolve_thread` — resolve one thread by id (GraphQL `resolveReviewThread`)
   and report the `isResolved` GitHub returns instead of assuming success. GitLab:

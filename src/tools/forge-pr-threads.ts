@@ -18,7 +18,7 @@ import { getGitlabMrThreads } from '../lib/gitlab-discussions';
 
 export const forgePrThreadsTool = tool({
   description:
-    `List a PR's inline review threads with the id needed to resolve them, regardless of forge — one header line per thread (id, state (resolved/outdated/collapsed), path:line, first author, comment count), followed by every comment of the thread with author, date and its full text. Comment texts are never truncated (#128). Open threads block merge where the branch ruleset requires thread resolution. Resolved threads are hidden unless state=all/resolved (or include_resolved). Filters since (ISO date), author and path (prefix) combine with state in both formats; format=structured gives a fixed key/value work list (see format). Each thread prints its reply target (the first comment id, the only id forge_pr_reply_thread accepts). The query is capped at the first 100 threads and 100 comments per thread with no cursor following, so a very busy PR may omit threads; a hit cap is printed (thread list / comments truncated), and it limits count, never text. On GitLab a thread is a resolvable merge request discussion; its discussion id is both the resolve handle and the reply target, and up to 1000 discussions are read. Detects GitHub/GitLab from the origin remote (override with backend); Forgejo has no thread resolution API yet.`,
+    `List a PR's inline review threads with the id needed to resolve them, regardless of forge — one header line per thread (id, state (resolved/outdated/collapsed), path:line, first author, comment count), followed by every comment of the thread with author, date and its full text. Comment texts are never truncated (#128). Open threads block merge where the branch ruleset requires thread resolution. Resolved threads are hidden unless state=all/resolved (or include_resolved). Filters since (strict ISO date), author and path (exact or directory prefix) combine with state in both formats; format=structured gives a fixed key/value work list (see format). Each thread prints its reply target (the first comment id, the only id forge_pr_reply_thread accepts). The query is capped at the first 100 threads and 100 comments per thread with no cursor following, so a very busy PR may omit threads; a hit cap is printed (thread list / comments truncated), and it limits count, never text. On GitLab a thread is a resolvable merge request discussion; its discussion id is both the resolve handle and the reply target, and up to 1000 discussions are read. Detects GitHub/GitLab from the origin remote (override with backend); Forgejo has no thread resolution API yet.`,
   args: {
     pr: tool.schema.number().describe('PR number (GitLab: merge request !N)'),
     format: tool.schema
@@ -38,9 +38,9 @@ export const forgePrThreadsTool = tool({
     since: tool.schema
       .string()
       .optional()
-      .describe('ISO date or timestamp (date only = UTC midnight): threads with at least one comment at or after it'),
+      .describe('Strict ISO 8601 date or timestamp (YYYY-MM-DD = UTC midnight; a timestamp without Z/offset is UTC): threads with at least one comment at or after it. Anything else is rejected'),
     author: tool.schema.string().optional().describe('Threads this login commented in (case-insensitive, leading @ ignored)'),
-    path: tool.schema.string().optional().describe('File path or path prefix'),
+    path: tool.schema.string().optional().describe('File path, or a directory: matches it and everything below it (src/foo matches src/foo/x.ts, not src/foobar.ts)'),
     repo: tool.schema.string().optional().describe('Repo in owner/repo format (overrides detection target)'),
     backend: tool.schema.enum(['github', 'gitlab', 'forgejo']).describe('Force a backend').optional(),
   },

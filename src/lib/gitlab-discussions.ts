@@ -140,7 +140,8 @@ export function gitlabReviewThreads(discussions: unknown, mrHeadSha: string | nu
       line: first.line,
       commit: first.headSha,
       severity: deriveSeverity(first.body),
-      replyTarget: d.id,
+      // Only a resolvable discussion is a thread to reply to; general notes get `reply_to -` (#132).
+      replyTarget: thread ? d.id : null,
       comments: d.notes.map((n) => ({ id: n.id, author: n.author, date: n.createdAt, body: n.body })),
       commentTotal: d.notes.length,
     };
@@ -342,8 +343,11 @@ export async function getGitlabMrThreads(
 
   if (format === 'structured') {
     const mr = await gitlabApi(`projects/${gitlabProjectPath(project)}/merge_requests/${iid}`, cfg.config);
-    const head = mr.ok ? (mr.data?.diff_refs?.head_sha ?? mr.data?.sha) : null;
-    const all = gitlabReviewThreads(result.discussions, typeof head === 'string' ? head : null);
+    // A failed request or an empty sha leaves the head unknown, so `outdated` prints `unknown` (#132).
+    const head = mr.ok
+      ? [mr.data?.diff_refs?.head_sha, mr.data?.sha].find((v): v is string => typeof v === 'string' && v.trim() !== '') ?? null
+      : null;
+    const all = gitlabReviewThreads(result.discussions, head);
     return formatStructuredThreads(
       {
         target: `GITLAB MR !${iid}`,
