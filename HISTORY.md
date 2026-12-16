@@ -1,5 +1,20 @@
 # HISTORY — four-opencode-git
 
+## 0.15.1 — Review follow-ups for #128/#129 (#132)
+- `forge_pr_threads` `since` is strict ISO 8601 (`YYYY-MM-DD` or `YYYY-MM-DDThh:mm[:ss[.f]]` with
+  optional `Z`/`±hh:mm`): calendar-checked (`2026-02-30` is rejected, not rolled over), `12/14/2026`
+  and other `Date.parse` forms are rejected before any request; a date is UTC midnight and a
+  timestamp without offset is UTC, so the result no longer depends on the server's time zone.
+- `path` matches the exact file or a directory prefix at a `/` boundary (`src/foo` no longer
+  matches `src/foobar.ts`).
+- GitLab general comments (non-resolvable discussions) print `reply_to -`, as documented.
+- GitLab `outdated`: a failed MR request or an empty `head_sha`/`sha` leaves it `unknown`
+  (`sha` is used when `diff_refs.head_sha` is empty).
+- Tests: strict `since` incl. time zone, path boundary, GitLab `reply_to`, failed/empty MR head,
+  count caps (per-thread comments, GitHub comments/reviews, GitLab 10-page marker in structured
+  mode, text-mode cap under a filter counting threads read).
+- JSDoc of `formatGhIssueComments` describes the full text (#128).
+
 ## 0.15.0 — forge_pr_threads: structured format and filters (#129)
 - `format: "structured"`: fixed key/value lines per thread (`thread`, `state`, `outdated`, `path`,
   `line`, `commit`, `severity`, `reply_to`, `comments`) with every comment in full, and a header

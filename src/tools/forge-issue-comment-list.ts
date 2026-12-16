@@ -8,7 +8,7 @@ import { listForgejoIssueComments } from './forgejo-issue-comments';
 import { formatCommentBlock } from '../lib/comment-text';
 import { logDebugEvent } from '../lib/debug-logger';
 
-/** One line per GitHub comment. Pure — exported for testing. */
+/** Newest `limit` GitHub comments, each as a date/author line plus its full text (#128). Pure — exported for testing. */
 export function formatGhIssueComments(raw: unknown, issue: number, limit: number): string {
   const all = Array.isArray(raw) ? raw : [];
   if (all.length === 0) return `GH COMMENTS — #${issue} — none`;
