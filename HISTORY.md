@@ -7,9 +7,12 @@
   `/actions/runs` with an `/actions/tasks` fallback, filtered client-side over the newest 50.
 - New `forge_ci_log`: run line, jobs with state (GitHub: failed steps), then the tail of the failed
   jobs' logs (or `job`, else the last job): error lines first, `tail` lines (default 80, max 400),
-  timestamps and ANSI stripped, 16 000 chars per job. Forgejo 15.0 has no job-log API (measured:
-  `/actions/jobs/{id}/logs` → 404, the web log route does not take API tokens), so the tool tries the
-  Gitea-compatible endpoint and otherwise returns the job states and the run link.
+  timestamps and ANSI stripped, 16 000 chars per job. Forgejo 17+: job ids from
+  `/actions/runs/{id}/jobs`, failed steps from `/actions/jobs/{id}`, log from
+  `/actions/jobs/{id}/logs` (`Accept: text/plain`, NDJSON turned into lines; the run ZIP is not used).
+  Forgejo 15.x answers the jobs endpoint with 404: jobs then come from the `/actions/tasks` scan
+  (task ids, not job ids) and the tool says logs need Forgejo 17+, with the run link (measured on
+  15.0.13: no log endpoint, the web log route does not take API tokens).
 - A Forgejo run cancelled before it started reports the zero time; shown as unknown, not 1970.
 - `forgejoApiText` in `src/lib/forgejo-utils.ts` for plain-text endpoints (same host-only token and
   no-redirect rules as `forgejoApi`). Shared pure helpers in `src/lib/forge-ci.ts`.

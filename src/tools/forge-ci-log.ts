@@ -4,13 +4,14 @@
 import { tool } from '@opencode-ai/plugin';
 import { resolveForgeContext, type Backend } from '../lib/forge-resolver';
 import { runGh } from '../lib/gh-utils';
-import { forgejoApi, forgejoApiText, getForgejoConfig } from '../lib/forgejo-utils';
-import { MAX_TAIL, clampTail, formatRun, normalizeForgejoRun, normalizeGhRun, tailLog } from '../lib/forge-ci';
+import { type ForgejoConfig, forgejoApi, forgejoApiText, getForgejoConfig } from '../lib/forgejo-utils';
+import { MAX_TAIL, clampTail, formatRun, ndjsonToText, normalizeForgejoRun, normalizeGhRun, tailLog } from '../lib/forge-ci';
 import { logDebugEvent } from '../lib/debug-logger';
 
 /** Jobs whose log is printed when no `job` is given. */
 const MAX_JOBS = 3;
 const FAILED = new Set(['failure', 'timed_out', 'startup_failure']);
+const FORGEJO_FINAL = new Set(['success', 'failure', 'cancelled', 'skipped']);
 /** Pages of `actions/tasks` (50 each) searched for a run's jobs on Forgejo. */
 const TASK_PAGES = 4;
 
@@ -76,6 +77,29 @@ async function githubLog(repo: string, run: number, jobId: number | undefined, t
 // Forgejo
 // ────────────────────────────────────────────────────────────────
 
+/** Forgejo 17 `ActionRunJob` → Job. Forgejo has one `status`; a final value is the conclusion. */
+function forgejoJob(j: any): Job {
+  const raw = String(j?.status ?? '').toLowerCase();
+  const final = FORGEJO_FINAL.has(raw);
+  return { id: j?.id, name: String(j?.name ?? ''), status: final ? 'completed' : raw, conclusion: final ? raw : '', failedSteps: [] };
+}
+
+/** Forgejo 15.x: jobs only as "tasks" (one per attempt), found by run number. */
+async function forgejoTaskJobs(repo: string, runNumber: number | string | undefined, config: ForgejoConfig): Promise<Job[]> {
+  const jobs: Job[] = [];
+  for (let page = 1; page <= TASK_PAGES; page++) {
+    const tasks = await forgejoApi(`/repos/${repo}/actions/tasks?limit=50&page=${page}`, config);
+    if (!tasks.ok) break;
+    const list: any[] = Array.isArray(tasks.data?.workflow_runs) ? tasks.data.workflow_runs : [];
+    for (const t of list) {
+      if (String(t?.run_number) === String(runNumber)) jobs.push(forgejoJob(t));
+    }
+    const oldest = list[list.length - 1];
+    if (list.length < 50 || (oldest && Number(oldest.run_number) < Number(runNumber))) break;
+  }
+  return jobs.reverse(); // tasks come newest first; show jobs in run order
+}
+
 async function forgejoLog(repo: string, run: number, jobId: number | undefined, tail: number, cwd: string): Promise<string> {
   const cfg = getForgejoConfig(cwd);
   if (!cfg.ok) return cfg.message;
@@ -86,37 +110,49 @@ async function forgejoLog(repo: string, run: number, jobId: number | undefined, 
   if (!runRes.ok) return `Failed to read CI run ${run}: ${runRes.error} (pass the run id from forge_ci_runs)`;
   const ciRun = normalizeForgejoRun(runRes.data, web);
 
-  // Forgejo lists jobs only as "tasks" (one per job attempt), keyed by run number.
-  const jobs: Job[] = [];
-  for (let page = 1; page <= TASK_PAGES; page++) {
-    const tasks = await forgejoApi(`/repos/${repo}/actions/tasks?limit=50&page=${page}`, config);
-    if (!tasks.ok) break;
-    const list: any[] = Array.isArray(tasks.data?.workflow_runs) ? tasks.data.workflow_runs : [];
-    for (const t of list) {
-      if (String(t?.run_number) !== String(ciRun.number)) continue;
-      const raw = String(t?.status ?? '').toLowerCase();
-      const final = ['success', 'failure', 'cancelled', 'skipped'].includes(raw);
-      jobs.push({ id: t?.id, name: String(t?.name ?? ''), status: final ? 'completed' : raw, conclusion: final ? raw : '', failedSteps: [] });
-    }
-    const oldest = list[list.length - 1];
-    if (list.length < 50 || (oldest && Number(oldest.run_number) < Number(ciRun.number))) break;
+  // Forgejo 17+: the run's jobs with their own ids. 15.x answers 404 — then the
+  // only job list is the per-attempt "tasks" scan, whose ids are task ids.
+  const jobsRes = await forgejoApi(`/repos/${repo}/actions/runs/${run}/jobs`, config);
+  let jobs: Job[];
+  let hasJobApi = true;
+  if (jobsRes.ok) {
+    jobs = (Array.isArray(jobsRes.data) ? jobsRes.data : []).map(forgejoJob);
+  } else if (jobsRes.status === 404) {
+    hasJobApi = false;
+    jobs = await forgejoTaskJobs(repo, ciRun.number, config);
+  } else {
+    return `Failed to list the jobs of CI run ${run}: ${jobsRes.error}`;
   }
-  jobs.reverse(); // tasks come newest first; show jobs in run order
 
-  const out = [`[forgejo] CI LOG — ${repo}`, `  ${formatRun(ciRun)}`, ...jobs.map(jobLine)];
   const picked = pickJobs(jobs, jobId);
   if (jobId !== undefined && picked.length === 0) return `Error: job ${jobId} is not part of run ${run}.`;
 
+  // Failed steps come only with the single-job endpoint (17+).
+  if (hasJobApi) {
+    for (const j of picked) {
+      if (!FAILED.has(j.conclusion)) continue;
+      const one = await forgejoApi(`/repos/${repo}/actions/jobs/${j.id}`, config);
+      const steps: any[] = one.ok && Array.isArray(one.data?.steps) ? one.data.steps : [];
+      j.failedSteps = steps
+        .filter((st) => FAILED.has(String(st?.status ?? '').toLowerCase()))
+        .map((st) => String(st?.name ?? ''));
+    }
+  }
+
+  const out = [`[forgejo] CI LOG — ${repo}`, `  ${formatRun(ciRun)}`, ...jobs.map(jobLine)];
+  const runUrl = ciRun.url || `${web}/actions/runs/${ciRun.number}`;
+
   for (const j of picked) {
     out.push('', `── job ${j.id} ${j.name}`);
+    if (!hasJobApi) {
+      out.push(`  job logs need Forgejo 17+ (actions/jobs/{id}/logs); this instance answers 404 — open ${runUrl}`);
+      break;
+    }
     const log = await forgejoApiText(`/repos/${repo}/actions/jobs/${j.id}/logs`, config);
     if (log.ok) {
-      out.push(tailLog(String(log.data), tail));
+      out.push(tailLog(ndjsonToText(String(log.data)), tail));
     } else if (log.status === 404) {
-      out.push(
-        `  this Forgejo serves no job logs over the API (404); the web log needs a browser session: ${ciRun.url || `${web}/actions/runs/${ciRun.number}`}`
-      );
-      break;
+      out.push(`  no log for this job (404) — a job that never ran has none: ${runUrl}`);
     } else {
       out.push(`  log not available (${log.error})`);
     }
@@ -130,7 +166,7 @@ async function forgejoLog(repo: string, run: number, jobId: number | undefined, 
 
 export const forgeCiLogTool = tool({
   description:
-    `Read one CI run (GitHub Actions / Forgejo Actions) of the current repo regardless of forge: the run line, its jobs with state (GitHub: also the failed steps), then the log tail of the failed jobs (or of \`job\`, or of the last job) — error lines first, then the last \`tail\` lines (default 80, max ${MAX_TAIL}), timestamps and colour codes stripped. \`run\` is the run id from forge_ci_runs. Forgejo versions without a job-log API get the job states and the run link. GitLab is not supported.`,
+    `Read one CI run (GitHub Actions / Forgejo Actions) of the current repo regardless of forge: the run line, its jobs with state (GitHub: also the failed steps), then the log tail of the failed jobs (or of \`job\`, or of the last job; Forgejo 17+ also names failed steps) — error lines first, then the last \`tail\` lines (default 80, max ${MAX_TAIL}), timestamps and colour codes stripped. \`run\` is the run id from forge_ci_runs. Forgejo before 17 has no job-log API: job states and the run link only. GitLab is not supported.`,
   args: {
     run: tool.schema.number().describe('Run id (the "id" column of forge_ci_runs)'),
     job: tool.schema.number().optional().describe('Job id to print (default: failed jobs, else the last job)'),

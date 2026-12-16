@@ -160,8 +160,9 @@ backend is missing, the tool says so in one line instead of guessing.
   Forgejo filters client-side over the newest 50 runs (`actions/runs`, `actions/tasks` fallback)
 - `forge_ci_log` — one run by id: run line, jobs with state (GitHub: failed steps), then the log tail
   of the failed jobs (or `job`, else the last job): error lines first, last `tail` lines (default 80,
-  max 400), timestamps/ANSI stripped, 16 000 chars per job. Forgejo 15 serves no job logs over the
-  API — the tool then shows the job states and the run link. GitLab → not supported
+  max 400), timestamps/ANSI stripped, 16 000 chars per job. Forgejo 17+ reads jobs and logs via
+  `actions/runs/{id}/jobs` + `actions/jobs/{id}/logs`; on 15.x the tool shows the job states (from
+  `actions/tasks`) and the run link. GitLab → not supported
 
 ### GitHub — legacy (15)
 

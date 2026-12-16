@@ -180,6 +180,26 @@ export function cleanLogLines(text: string): string[] {
     .map((l) => l.replace(ANSI, '').replace(TIMESTAMP, ''));
 }
 
+/**
+ * Forgejo 17 may answer a job log as NDJSON (`{time, content}` per line) even
+ * when text was asked for: turn that into plain lines. Plain text passes through.
+ */
+export function ndjsonToText(text: string): string {
+  const first = text.split('\n').find((l) => l.trim() !== '');
+  if (!first || !first.trimStart().startsWith('{')) return text;
+  const lines: string[] = [];
+  for (const line of text.split('\n')) {
+    if (line.trim() === '') continue;
+    try {
+      const o = JSON.parse(line);
+      lines.push(typeof o?.content === 'string' ? o.content : line);
+    } catch {
+      return text; // not NDJSON after all
+    }
+  }
+  return lines.join('\n');
+}
+
 /** Clamp a requested tail to 1..MAX_TAIL, default DEFAULT_TAIL. */
 export function clampTail(tail: number | undefined): number {
   if (tail === undefined || !Number.isFinite(tail)) return DEFAULT_TAIL;

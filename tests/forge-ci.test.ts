@@ -27,6 +27,7 @@ import {
   formatRun,
   normalizeForgejoRun,
   normalizeGhRun,
+  ndjsonToText,
   tailLog,
 } from '../src/lib/forge-ci';
 import { forgeCiRunsTool, ghRunsPath } from '../src/tools/forge-ci-runs';
@@ -112,6 +113,12 @@ describe('forge-ci helpers', () => {
     expect(clampTail(0)).toBe(1);
   });
 
+  it('turns NDJSON into lines and leaves plain text alone', () => {
+    expect(ndjsonToText('{"time":1,"content":"a"}\n{"time":2,"content":"b"}\n')).toBe('a\nb');
+    expect(ndjsonToText('plain\n{not json')).toBe('plain\n{not json');
+    expect(ndjsonToText('{broken\n')).toBe('{broken\n');
+  });
+
   it('picks the given job, else the failed jobs, else the last', () => {
     const jobs = [
       { id: 1, name: 'a', status: 'completed', conclusion: 'success', failedSteps: [] },
@@ -174,7 +181,7 @@ describe('forge_ci_runs / forge_ci_log — Forgejo', () => {
     );
   });
 
-  it('shows the run and its jobs, the failed job log tail, and a pointer when no log API exists', async () => {
+  it('15.x: no jobs endpoint → jobs from the tasks scan, no log call, "needs Forgejo 17+"', async () => {
     const dir = exampleRepo();
     const tasks = {
       workflow_runs: [
@@ -187,7 +194,7 @@ describe('forge_ci_runs / forge_ci_log — Forgejo', () => {
       (req) => {
         if (req.url === `${API}/actions/runs/1485`) return { json: fjRun(1485, 142, 'failure') };
         if (req.url === `${API}/actions/tasks?limit=50&page=1`) return { json: tasks };
-        return undefined; // job log → 404
+        return undefined; // runs/1485/jobs → 404 as on 15.x
       },
       async (calls) => {
         const out = String(await forgeCiLogTool.execute({ run: 1485 }, ctx(dir)));
@@ -195,35 +202,84 @@ describe('forge_ci_runs / forge_ci_log — Forgejo', () => {
         expect(out).toContain('job 20  build  completed/success');
         expect(out).toContain('job 21  deploy  completed/failure');
         expect(out).toContain('── job 21 deploy');
-        expect(out).toContain('serves no job logs over the API');
+        expect(out).toContain('need Forgejo 17+ (actions/jobs/{id}/logs)');
         expect(out).toContain(`${WEB}/actions/runs/142`);
-        expect(calls.some((c) => c.url === `${API}/actions/jobs/21/logs`)).toBe(true);
+        expect(calls.some((c) => c.url === `${API}/actions/runs/1485/jobs`)).toBe(true);
+        expect(calls.some((c) => c.url.includes('/logs'))).toBe(false);
       }
     );
   });
 
-  it('prints the log tail when the job-log endpoint answers', async () => {
+  /** Forgejo 17 routes: run, its jobs (ActionRunJob[]), one job with steps; logs via `logFetch`. */
+  async function with17(logBody: string, fn: (out: string, calls: { url: string }[]) => void, jobArg?: number) {
     const dir = exampleRepo();
-    const realFetch = globalThis.fetch;
+    const jobs = [
+      { id: 501, run_id: 1485, name: 'build', status: 'success', attempt: 1, task_id: 1595, html_url: `${WEB}/actions/runs/142/jobs/0` },
+      { id: 502, run_id: 1485, name: 'deploy', status: 'failure', attempt: 1, task_id: 1596, html_url: `${WEB}/actions/runs/142/jobs/1` },
+    ];
     await withForgejo(
       (req) => {
         if (req.url === `${API}/actions/runs/1485`) return { json: fjRun(1485, 142, 'failure') };
-        if (req.url.startsWith(`${API}/actions/tasks`)) return { json: { workflow_runs: [{ id: 21, name: 'deploy', run_number: 142, status: 'failure' }] } };
+        if (req.url === `${API}/actions/runs/1485/jobs`) return { json: jobs };
+        if (req.url === `${API}/actions/jobs/502`) {
+          return {
+            json: {
+              ...jobs[1],
+              steps: [
+                { number: 0, name: 'Set up job', status: 'success' },
+                { number: 1, name: 'Upload pages', status: 'failure' },
+                { number: 2, name: 'Complete job', status: 'success' },
+              ],
+            },
+          };
+        }
         return undefined;
       },
-      async () => {
+      async (calls) => {
         const routed = globalThis.fetch;
-        globalThis.fetch = (async (url: string, init?: RequestInit) =>
-          String(url) === `${API}/actions/jobs/21/logs`
-            ? new Response('step 1\n::error::boom\nlast line\n', { status: 200 })
-            : routed(url, init)) as unknown as typeof fetch;
-        const out = String(await forgeCiLogTool.execute({ run: 1485, tail: 2 }, ctx(dir)));
-        expect(out).toContain('::error::boom');
-        expect(out).toContain('last 2 of 3 lines:');
-        expect(out).toContain('last line');
+        const headers: Record<string, string> = {};
+        globalThis.fetch = (async (url: string, init?: RequestInit) => {
+          if (/\/actions\/jobs\/\d+\/logs$/.test(String(url))) {
+            calls.push({ method: 'GET', url: String(url) });
+            Object.assign(headers, init?.headers as Record<string, string>);
+            return new Response(logBody, { status: 200 });
+          }
+          return routed(url, init);
+        }) as unknown as typeof fetch;
+        const out = String(await forgeCiLogTool.execute({ run: 1485, tail: 2, ...(jobArg ? { job: jobArg } : {}) }, ctx(dir)));
+        expect(headers.Accept).toBe('text/plain');
+        fn(out, calls);
       }
     );
-    expect(globalThis.fetch).toBe(realFetch);
+  }
+
+  it('17+: job ids from runs/{id}/jobs, failed steps, text log tail of the failed job', async () => {
+    await with17('step 1\n::error::boom\nlast line\n', (out, calls) => {
+      expect(out).toContain('job 501  build  completed/success');
+      expect(out).toContain('job 502  deploy  completed/failure  failed steps: Upload pages');
+      expect(out).toContain('── job 502 deploy');
+      expect(out).toContain('::error::boom');
+      expect(out).toContain('last 2 of 3 lines:');
+      expect(out).toContain('last line');
+      expect(calls.some((c) => c.url === `${API}/actions/jobs/502/logs`)).toBe(true);
+      expect(calls.some((c) => c.url.includes('/actions/tasks'))).toBe(false);
+      expect(calls.some((c) => c.url.endsWith('/logs') && c.url.includes('/runs/'))).toBe(false);
+    });
+  });
+
+  it('17+: an NDJSON log is turned into lines; `job` picks that job', async () => {
+    const ndjson = ['first', 'second', 'third'].map((c, i) => JSON.stringify({ time: 1734000000 + i, content: c })).join('\n');
+    await with17(
+      ndjson,
+      (out, calls) => {
+        expect(out).toContain('── job 501 build');
+        expect(out).toContain('last 2 of 3 lines:');
+        expect(out).toContain('second\nthird');
+        expect(out).not.toContain('"content"');
+        expect(calls.some((c) => c.url === `${API}/actions/jobs/501/logs`)).toBe(true);
+      },
+      501
+    );
   });
 
   it('names the run id when the run does not exist', async () => {
