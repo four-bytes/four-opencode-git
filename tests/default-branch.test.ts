@@ -9,6 +9,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { DEFAULT_BRANCH_TIMEOUTS, forgeDefault, protectedBranchesFor } from '../src/lib/default-branch';
+import { planGitAuth, runGitAuthed } from '../src/lib/git-auth';
 import { gitCommitTool } from '../src/tools/git-commit';
 import { gitPushTool } from '../src/tools/git-push';
 import { gitPostMergeCleanupTool } from '../src/tools/git-post-merge-cleanup';
@@ -294,5 +295,72 @@ describe('the forge lookup stops everything when its deadline passes', () => {
     } finally {
       delete process.env.FOUR_GIT_AUTO_DETECT_SELF_HOSTED;
     }
+  });
+});
+
+describe('bounded output', () => {
+  /** Bare remote with 5000 branches, HEAD → `head` (which may not exist). */
+  function manyRefs(head: string): { work: string; bare: string } {
+    const root = mkdtempSync(join(tmpdir(), 'git-manyrefs-'));
+    const work = join(root, 'work');
+    sh(root, 'init', '-q', '-b', 'trunk', work);
+    sh(work, 'config', 'user.name', 't');
+    sh(work, 'config', 'user.email', 't@example.test');
+    const sha = commit(work, 'a.txt', 'init');
+    const bare = join(root, 'remote.git');
+    sh(root, 'init', '-q', '--bare', '-b', head, bare);
+    sh(work, 'push', '-q', bare, 'trunk:refs/heads/seed');
+    const lines = Array.from({ length: 5000 }, (_, i) => `create refs/heads/b${String(i).padStart(5, '0')} ${sha}\n`).join('');
+    const r = Bun.spawnSync(['git', 'update-ref', '--stdin'], { cwd: bare, stdin: Buffer.from(lines) });
+    expect(r.exitCode).toBe(0);
+    if (head !== 'missing') sh(bare, 'update-ref', `refs/heads/${head}`, sha);
+    return { work, bare };
+  }
+
+  it('5000 refs, normal HEAD: the cheap HEAD-only query answers', async () => {
+    const { work, bare } = manyRefs('trunk');
+    const started = Date.now();
+    expect(await protectedBranchesFor(work, bare)).toMatchObject({ ok: true, defaultName: 'trunk' });
+    expect(Date.now() - started).toBeLessThan(5000);
+  });
+
+  it('5000 refs, unborn HEAD: refused fast; the emptiness probe stops at its cap', async () => {
+    const { work, bare } = manyRefs('missing');
+    const started = Date.now();
+    expect(await protectedBranchesFor(work, bare)).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('has refs but no readable HEAD'),
+    });
+    expect(Date.now() - started).toBeLessThan(5000);
+    const probe = await runGitAuthed(['ls-remote', bare], work, planGitAuth(null, { forgejo: {}, gitlab: {} }, '/x'), 10000, {
+      maxStdoutBytes: 4096,
+    });
+    expect(probe.truncated).toBe(true);
+    expect(probe.ok).toBe(false);
+    expect(Buffer.byteLength(probe.stdout)).toBeLessThanOrEqual(4096);
+  });
+
+  it('the cap kills an endless writer, on stdout and on stderr', async () => {
+    const repo = mkdtempSync(join(tmpdir(), 'git-cap-'));
+    sh(repo, 'init', '-q');
+    const plan = planGitAuth(null, { forgejo: {}, gitlab: {} }, '/x');
+    const started = Date.now();
+    const out = await runGitAuthed(['-c', 'alias.flood=!yes', 'flood'], repo, plan, 10000, { maxStdoutBytes: 1000 });
+    expect(out).toMatchObject({ ok: false, truncated: true, stderr: 'output over 1000 bytes — stopped' });
+    expect(out.stdout.length).toBeLessThanOrEqual(1000);
+    const err = await runGitAuthed(['-c', 'alias.flood=!yes >&2', 'flood'], repo, plan, 10000);
+    expect(err.ok).toBe(false);
+    expect(err.stderr.length).toBeLessThanOrEqual(64 * 1024);
+    expect(Date.now() - started).toBeLessThan(5000);
+  });
+
+  it('a token cut at the cap is still redacted', async () => {
+    const repo = mkdtempSync(join(tmpdir(), 'git-cap-'));
+    sh(repo, 'init', '-q');
+    const plan = { ...planGitAuth(null, { forgejo: {}, gitlab: {} }, '/x'), secret: 'tok-0123456789abcdef' };
+    const r = await runGitAuthed(['-c', "alias.say=!printf 'abc tok-0123456789abcdef'", 'say'], repo, plan, 10000, {
+      maxStdoutBytes: 10,
+    });
+    expect(r.stdout).toBe('abc ***');
   });
 });

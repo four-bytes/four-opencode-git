@@ -195,6 +195,62 @@ export interface GitResult {
   code: number;
   stdout: string;
   stderr: string;
+  /** stdout went over its cap: the child was killed, `stdout` holds the first bytes only. */
+  truncated?: boolean;
+}
+
+/** Caps on what a git child may write; above them it is killed and the rest is dropped. */
+export interface OutputCaps {
+  /** Default 8 MiB. */
+  maxStdoutBytes?: number;
+  /** Default 64 KiB (a remote can fill stderr with `remote:` lines). */
+  maxStderrBytes?: number;
+}
+
+const DEFAULT_MAX_STDOUT = 8 * 1024 * 1024;
+const DEFAULT_MAX_STDERR = 64 * 1024;
+
+interface Capture {
+  chunks: Uint8Array[];
+  bytes: number;
+  truncated: boolean;
+  reader: ReadableStreamDefaultReader<Uint8Array>;
+}
+
+/** Reads `stream` until it ends or `max` bytes are held; calls `onOverflow` once at the cap. */
+async function capture(c: Capture, max: number, onOverflow: () => void): Promise<void> {
+  try {
+    for (;;) {
+      const { done, value } = await c.reader.read();
+      if (done) return;
+      if (c.bytes + value.byteLength > max) {
+        c.chunks.push(value.subarray(0, max - c.bytes));
+        c.bytes = max;
+        c.truncated = true;
+        onOverflow();
+        return;
+      }
+      c.chunks.push(value);
+      c.bytes += value.byteLength;
+    }
+  } catch {
+    // Stream cancelled or broken: keep what was read.
+  }
+}
+
+const decode = (c: Capture) => new TextDecoder().decode(Buffer.concat(c.chunks));
+
+/**
+ * Redacts `secret`, including a cut-off start of it at the very end of a truncated text,
+ * so a cap can never expose part of a token.
+ */
+function redactTruncated(text: string, secret: string): string {
+  let out = redact(text, secret);
+  if (!secret) return out;
+  for (let n = Math.min(secret.length - 1, out.length); n >= 4; n--) {
+    if (out.endsWith(secret.slice(0, n))) return `${out.slice(0, -n)}***`;
+  }
+  return out;
 }
 
 /** Replace every occurrence of `secret` (if any) with `***`. */
@@ -207,13 +263,15 @@ export const GIT_NETWORK_TIMEOUT_MS = 120_000;
 
 /**
  * Runs `git <configArgs> <args>` with the plan's environment. Never throws on a
- * non-zero exit; output is trimmed and redacted. Killed after `timeoutMs`.
+ * non-zero exit; output is trimmed and redacted. Killed after `timeoutMs`, or as soon
+ * as stdout or stderr goes over its cap (`truncated` then says so for stdout).
  */
 export async function runGitAuthed(
   args: string[],
   cwd: string,
   plan: GitAuthPlan,
-  timeoutMs = GIT_NETWORK_TIMEOUT_MS
+  timeoutMs = GIT_NETWORK_TIMEOUT_MS,
+  caps: OutputCaps = {}
 ): Promise<GitResult> {
   const proc = Bun.spawn(['git', ...plan.configArgs, ...args], {
     cwd,
@@ -222,28 +280,44 @@ export async function runGitAuthed(
     stdin: 'ignore',
     env: { ...process.env, ...plan.env },
   });
+  const out: Capture = { chunks: [], bytes: 0, truncated: false, reader: proc.stdout.getReader() };
+  const err: Capture = { chunks: [], bytes: 0, truncated: false, reader: proc.stderr.getReader() };
+
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<null>((resolve) => {
-    timer = setTimeout(() => {
+  let stop: (why: 'timeout' | 'overflow') => void = () => {};
+  const stopped = new Promise<'timeout' | 'overflow'>((resolve) => {
+    stop = (why) => {
       proc.kill();
-      resolve(null);
-    }, timeoutMs);
+      resolve(why);
+    };
+    timer = setTimeout(() => stop('timeout'), timeoutMs);
   });
   // Race, not await: a helper child (git-remote-https) may keep the pipes open after the kill.
   const done = await Promise.race([
-    Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]),
-    timeout,
+    Promise.all([
+      proc.exited,
+      capture(out, caps.maxStdoutBytes ?? DEFAULT_MAX_STDOUT, () => stop('overflow')),
+      capture(err, caps.maxStderrBytes ?? DEFAULT_MAX_STDERR, () => stop('overflow')),
+    ]),
+    stopped,
   ]);
   clearTimeout(timer);
-  if (done === null) {
+  if (done === 'timeout' || done === 'overflow') {
+    // Stop reading: whatever is still buffered or still coming is dropped.
+    out.reader.cancel().catch(() => {});
+    err.reader.cancel().catch(() => {});
+  }
+  if (done === 'timeout') {
     return { ok: false, code: -1, stdout: '', stderr: `timed out after ${Math.round(timeoutMs / 1000)}s` };
   }
-  const [code, stdout, stderr] = done;
+  const code = done === 'overflow' ? -1 : done[0];
+  const stderr = redactTruncated(decode(err).trim(), plan.secret);
   return {
-    ok: code === 0,
+    ok: code === 0 && !out.truncated && !err.truncated,
     code,
-    stdout: redact(stdout.trim(), plan.secret),
-    stderr: redact(stderr.trim(), plan.secret),
+    stdout: redactTruncated(decode(out).trim(), plan.secret),
+    stderr: out.truncated ? `output over ${caps.maxStdoutBytes ?? DEFAULT_MAX_STDOUT} bytes — stopped` : stderr,
+    ...(out.truncated ? { truncated: true } : {}),
   };
 }
 

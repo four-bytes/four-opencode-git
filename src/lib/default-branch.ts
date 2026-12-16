@@ -46,22 +46,31 @@ type LsRemoteAnswer =
   | { state: 'unknown'; why: string }
   | { state: 'unreachable' };
 
+/** Bytes enough for a few ref lines: one line proves the remote is not empty. */
+const NON_EMPTY_PROBE_BYTES = 4096;
+
 /**
- * Lists every ref, not just HEAD: only a remote with no refs at all is empty. A
- * `ref: refs/heads/<x>\tHEAD` line (also for an unborn HEAD, when git reports it) is
- * the default; refs without it (unborn or hidden HEAD) or a detached `<sha>\tHEAD`
- * leave the default unknown.
+ * Cheap path first: `ls-remote --symref <remote> HEAD`. A `ref: refs/heads/<x>\tHEAD`
+ * line (also for an unborn HEAD, when git reports it) is the default; a detached
+ * `<sha>\tHEAD` leaves it unknown. Only without any HEAD line, a second `ls-remote`
+ * capped at a few KiB (the child is killed at the cap) tells an empty remote (no refs:
+ * first push allowed) from one with refs but an unborn or hidden HEAD (unknown).
  */
 async function lsRemoteDefault(cwd: string, remote: string): Promise<LsRemoteAnswer> {
   const plan = await gitAuthFor(cwd, remote);
-  const r = await runGitAuthed(['ls-remote', '--symref', remote], cwd, plan, DEFAULT_BRANCH_TIMEOUTS.lsRemoteMs);
-  if (!r.ok) return { state: 'unreachable' };
-  const symref = r.stdout.match(/^ref: refs\/heads\/(\S+)\tHEAD$/m)?.[1];
+  const ms = DEFAULT_BRANCH_TIMEOUTS.lsRemoteMs;
+  const head = await runGitAuthed(['ls-remote', '--symref', remote, 'HEAD'], cwd, plan, ms, { maxStdoutBytes: 64 * 1024 });
+  if (head.truncated) return { state: 'unknown', why: 'its HEAD answer is oversized' };
+  if (!head.ok) return { state: 'unreachable' };
+  const symref = head.stdout.match(/^ref: refs\/heads\/(\S+)\tHEAD$/m)?.[1];
   if (symref) return { state: 'default', name: symref };
-  const lines = r.stdout.split('\n').filter((l) => l.trim() !== '');
-  if (lines.length === 0) return { state: 'empty' };
-  if (lines.some((l) => /\tHEAD$/.test(l))) return { state: 'unknown', why: 'its HEAD is detached' };
-  return { state: 'unknown', why: 'it has refs but no readable HEAD (unborn or hidden)' };
+  if (/^\S+\tHEAD$/m.test(head.stdout)) return { state: 'unknown', why: 'its HEAD is detached' };
+
+  const any = await runGitAuthed(['ls-remote', remote], cwd, plan, ms, { maxStdoutBytes: NON_EMPTY_PROBE_BYTES });
+  const hasRefs = any.truncated || any.stdout.split('\n').some((l) => l.trim() !== '');
+  if (hasRefs) return { state: 'unknown', why: 'it has refs but no readable HEAD (unborn or hidden)' };
+  if (!any.ok) return { state: 'unreachable' };
+  return { state: 'empty' };
 }
 
 /**

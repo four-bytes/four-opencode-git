@@ -43,6 +43,12 @@
   the self-hosted probes (an aborted probe is not cached), `resolveRepo`/`runGh` (kills `gh`) and
   the API request. Tests: empty, unborn, detached and normal remotes; no `gh` child survives the
   deadline; probes aborted at the deadline.
+- Fourth review round: `runGitAuthed` caps the child's output (stdout 8 MiB by default, stderr
+  64 KiB); over a cap the child is killed, reading stops and `truncated` is reported; a token cut
+  at the cap is still redacted. The default lookup is cheap again: `ls-remote --symref <remote>
+  HEAD` first; only without a HEAD line a second `ls-remote` capped at 4 KiB decides empty
+  (no refs) vs. unknown (refs, no readable HEAD). Tests: 5000 refs with normal and unborn HEAD
+  stay fast and bounded, endless stdout/stderr writers are killed at the cap, cut-token redaction.
 
 ## 0.16.0 — git write tools, part A (#124)
 - New, mutating (only with `--allow-write`): `git_fetch` (prune, optional ref), `git_pull`
