@@ -3,11 +3,11 @@
 ## Pointer
 - Meta-repo: `~/four-opencode-plugins/`
 - Repo: `four-bytes/four-opencode-git`
-- Package: `@four-bytes/four-opencode-git` v0.17.0
+- Package: `@four-bytes/four-opencode-git` v0.18.0
 - Build: `bun run build` → `dist/four-opencode-git.js`
 - Test: `bun test`
 
-## Tool Stack (44 default · 70 with the legacy profile)
+## Tool Stack (47 default · 73 with the legacy profile)
 **`forge_*` replaces the DUPLICATE provider-specific tools** — only `gh_*`/`gitlab_*`/`forgejo_*` tools that duplicate `forge_*`/`issue_list` are registered with `FOUR_GIT_LEGACY_TOOLS=1` (default off). Provider-only tools with no `forge_*` equivalent (`gh_bot_review`, `gh_release_info`, `gh_pr_comment`, `forgejo_repo_list`, `forgejo_repo_create`, `forgejo_repo_archive`, `gitlab_mr_comment`) stay always on.
 ### forge_workflow_dispatch — start a CI run
 `POST /repos/{repo}/actions/workflows/{file}/dispatches` with `{ref, inputs}` (Forgejo API, GitHub via
@@ -15,10 +15,19 @@
 needs `write:repository`. Run id + link when the API returns one (`return_run_info` /
 `return_run_details`), else a link to the workflow's runs.
 
-### forge_issue_edit — title/body of an issue
+### forge_issue_edit — title/body/milestone of an issue
 GitHub `gh api --method PATCH repos/{repo}/issues/{n}` (`-f` raw fields), Forgejo
 `PATCH /repos/{repo}/issues/{n}`, GitLab `PUT projects/{id}/issues/{iid}` (body → `description`).
-At least one of `title`/`body`; labels/assignees untouched. Replaces `gh_issue_edit` (now legacy).
+At least one of `title`/`body`/`milestone`; labels/assignees untouched. Replaces `gh_issue_edit` (now legacy).
+`milestone` (title, id or `none`): GitHub `-F milestone=<n|null>`, Forgejo `{milestone: id|0}`;
+GitLab refuses it. `forge_issue_create` takes the same argument (no `none`).
+
+### forge_milestone_list / _create / _edit — milestones (#136)
+Helpers in `src/lib/forge-milestones.ts` (normalize, line format, `matchMilestone`, `parseDue`).
+GitHub `gh api repos/{repo}/milestones` (id = `number`), Forgejo `/repos/{repo}/milestones`
+(id = `id`). Title resolution: exact, then case-insensitive, then a bare number as id; no/ambiguous
+match → one error line, nothing written. Create/edit refuse duplicate titles. list is read-only,
+create/edit mutating. GitLab not supported.
 
 ### forge_ci_runs / forge_ci_log — read CI
 Normalized run lines for GitHub Actions (`gh api …/actions/runs`) and Forgejo Actions
@@ -120,7 +129,7 @@ redirects). System notes are dropped; the discussion id is the thread handle.
 - `forgejo_repo_archive` — set/clear `archived` on `owner/repo` (default: origin repo)
 
 ## Architecture
-- Entry: `src/four-opencode-git.ts` — registers all 44 tools (70 with `FOUR_GIT_LEGACY_TOOLS=1`)
+- Entry: `src/four-opencode-git.ts` — registers all 47 tools (73 with `FOUR_GIT_LEGACY_TOOLS=1`)
 - Tools: `src/tools/` — one file per tool; analysis tools export execute fns used by git_analyze dispatcher
 - Lib: `src/lib/` — git-utils.ts, gh-utils.ts, gh-reviews.ts, gitlab-utils.ts, forgejo-utils.ts, forge-hosts.ts, forgejo-reviews.ts, secrets.ts, plugin-log.ts, debug-logger.ts, diff-parse.ts
 - Tests: `tests/` — bun-native
