@@ -43,13 +43,13 @@ argument; they receive the resolved absolute path.
 
 stdout carries JSON-RPC only in server mode; `--help` and `--list-tools` print their
 text to stdout and exit. Diagnostics go to stderr. `FOUR_GIT_LEGACY_TOOLS=1`
-also applies to the MCP entry (legacy profile: 61 tools instead of 37). Both counts
+also applies to the MCP entry (legacy profile: 62 tools instead of 37). Both counts
 are registry totals: read-only mode — the default — registers only the non-mutating
-ones (18 of 37, 30 of 61 with the legacy profile).
+ones (18 of 37, 30 of 62 with the legacy profile).
 `Tool.Result` is mapped to a single text block — `title`, `metadata` and
 `attachments` are dropped (no MCP channel for them on a call result).
 
-## Tools (37 default · 61 with legacy profile)
+## Tools (37 default · 62 with legacy profile)
 
 > **Legacy provider tools:** the provider-specific `gh_*`, `gitlab_*` and `forgejo_*` tools that
 > **duplicate** `forge_*` / `issue_list` (issue + PR create/list/view/close/comments/review/merge,
@@ -57,7 +57,7 @@ ones (18 of 37, 30 of 61 with the legacy profile).
 > opencode). Use the forge-agnostic `forge_*` tools instead — they detect GitHub/GitLab/Forgejo from
 > the origin remote. `git_*`, `issue_list`, every `forge_*` tool and the provider-only tools with no
 > `forge_*` equivalent (`gh_bot_review`, `gh_branch_cleanup`, `gh_release_info`, `gh_pr_comment`,
-> `gh_issue_edit`, `forgejo_repo_list`, `forgejo_repo_create`, `forgejo_repo_archive`,
+> `forgejo_repo_list`, `forgejo_repo_create`, `forgejo_repo_archive`,
 > `gitlab_mr_comment`) are always on.
 
 
@@ -108,7 +108,7 @@ the `remote` line is omitted. Detached HEAD reports the 7-char short OID. Pass
   use it when a repo's issues live somewhere other than its forge. An unrecognised host
   returns `No issue backend for <host>.` as a plain string, not an error.
 
-### Forge-agnostic tools (23)
+### Forge-agnostic tools (24)
 
 Every `forge_*` tool detects GitHub, GitLab or Forgejo from `git remote get-url origin`;
 an optional `backend` overrides detection and `repo` overrides the detection target. Where a
@@ -119,6 +119,9 @@ backend is missing, the tool says so in one line instead of guessing.
   GitLab → `not supported yet`
 - `forge_issue_create` — create an issue; validates labels/assignees first, any unknown value
   aborts before anything is created
+- `forge_issue_edit` — replace the title and/or body of an issue (at least one is required); labels
+  and assignees stay. GitHub `gh api PATCH`, Forgejo `PATCH /issues/{n}`, GitLab `PUT /issues/{iid}`
+  (`description`). Mutating: only registered with `--allow-write`
 - `forge_issue_get` — read one issue: state, labels, full body, comment count
 - `forge_issue_comment_list` — comments one line each (date, author, first line), newest N
 - `forge_issue_comment_create` — post a comment; text is a tool argument sent as JSON, no shell
@@ -172,7 +175,7 @@ backend is missing, the tool says so in one line instead of guessing.
 - `gh_pr_comments` — conversation, review verdicts and inline comments (GraphQL `reviewThreads`), one line each; marks open human threads
 - `gh_branch_cleanup` (dry_run first), `gh_release_info`, `gh_bot_review`
 - `gh_issue_view` — issue detail: state, labels, full body, comment count
-- `gh_issue_edit` — edit an issue title/body
+- `gh_issue_edit` — edit an issue title/body (duplicate of `forge_issue_edit`)
 - `gh_pr_close` — close a PR without merging, with an optional comment
 - `gh_pr_merge` — merge through `gh` (default: squash + delete branch); refuses closed,
   conflicting or blocked PRs and open human review threads

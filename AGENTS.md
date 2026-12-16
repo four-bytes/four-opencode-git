@@ -7,13 +7,18 @@
 - Build: `bun run build` → `dist/four-opencode-git.js`
 - Test: `bun test`
 
-## Tool Stack (37 default · 61 with the legacy profile)
-**`forge_*` replaces the DUPLICATE provider-specific tools** — only `gh_*`/`gitlab_*`/`forgejo_*` tools that duplicate `forge_*`/`issue_list` are registered with `FOUR_GIT_LEGACY_TOOLS=1` (default off). Provider-only tools with no `forge_*` equivalent (`gh_bot_review`, `gh_branch_cleanup`, `gh_release_info`, `gh_pr_comment`, `gh_pr_close`, `gh_issue_edit`, `forgejo_repo_list`, `forgejo_repo_create`, `forgejo_repo_archive`, `forgejo_pr_close`, `gitlab_mr_comment`) stay always on.
+## Tool Stack (37 default · 62 with the legacy profile)
+**`forge_*` replaces the DUPLICATE provider-specific tools** — only `gh_*`/`gitlab_*`/`forgejo_*` tools that duplicate `forge_*`/`issue_list` are registered with `FOUR_GIT_LEGACY_TOOLS=1` (default off). Provider-only tools with no `forge_*` equivalent (`gh_bot_review`, `gh_branch_cleanup`, `gh_release_info`, `gh_pr_comment`, `gh_pr_close`, `forgejo_repo_list`, `forgejo_repo_create`, `forgejo_repo_archive`, `forgejo_pr_close`, `gitlab_mr_comment`) stay always on.
 ### forge_workflow_dispatch — start a CI run
 `POST /repos/{repo}/actions/workflows/{file}/dispatches` with `{ref, inputs}` (Forgejo API, GitHub via
 `gh api`). Outward-facing: classified `mutating`, only registered with `--allow-write`. Forgejo token
 needs `write:repository`. Run id + link when the API returns one (`return_run_info` /
 `return_run_details`), else a link to the workflow's runs.
+
+### forge_issue_edit — title/body of an issue
+GitHub `gh api --method PATCH repos/{repo}/issues/{n}` (`-f` raw fields), Forgejo
+`PATCH /repos/{repo}/issues/{n}`, GitLab `PUT projects/{id}/issues/{iid}` (body → `description`).
+At least one of `title`/`body`; labels/assignees untouched. Replaces `gh_issue_edit` (now legacy).
 
 ### forge_ci_runs / forge_ci_log — read CI
 Normalized run lines for GitHub Actions (`gh api …/actions/runs`) and Forgejo Actions
@@ -80,7 +85,7 @@ returns `No issue backend for <host>.` as a plain string.
 - `forgejo_repo_archive` — set/clear `archived` on `owner/repo` (default: origin repo)
 
 ## Architecture
-- Entry: `src/four-opencode-git.ts` — registers all 37 tools (61 with `FOUR_GIT_LEGACY_TOOLS=1`)
+- Entry: `src/four-opencode-git.ts` — registers all 37 tools (62 with `FOUR_GIT_LEGACY_TOOLS=1`)
 - Tools: `src/tools/` — one file per tool; analysis tools export execute fns used by git_analyze dispatcher
 - Lib: `src/lib/` — git-utils.ts, gh-utils.ts, gh-reviews.ts, gitlab-utils.ts, forgejo-utils.ts, forge-hosts.ts, forgejo-reviews.ts, secrets.ts, plugin-log.ts, debug-logger.ts, diff-parse.ts
 - Tests: `tests/` — bun-native
