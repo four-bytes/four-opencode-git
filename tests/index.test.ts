@@ -81,7 +81,7 @@ describe("four-opencode-git", () => {
     delete process.env.FOUR_GIT_LEGACY_TOOLS;
     const { tools, hooks } = await setupV2();
 
-    expect(tools.size).toBe(37);
+    expect(tools.size).toBe(41);
     for (const name of [
       "git_diff",
       "git_status",
@@ -94,7 +94,11 @@ describe("four-opencode-git", () => {
       "forge_pr_reply_thread",
       "forge_label_apply",
       "gh_bot_review",
-      "gh_branch_cleanup",
+      "git_fetch",
+      "git_pull",
+      "git_branch",
+      "git_worktree",
+      "forge_branch_cleanup",
       "forgejo_repo_archive",
       "gitlab_mr_comment",
     ]) {
@@ -103,6 +107,8 @@ describe("four-opencode-git", () => {
     // Legacy provider duplicates stay off by default.
     expect(tools.has("gh_issue_list")).toBe(false);
     expect(tools.has("gitlab_mr_create")).toBe(false);
+    // `forge_branch_cleanup` covers all three forges, so `gh_branch_cleanup` is legacy-only (#124).
+    expect(tools.has("gh_branch_cleanup")).toBe(false);
     // `forge_pr_close` covers GitHub + Forgejo, so the provider close tools are
     // legacy-only by design (moved in #78/#79).
     expect(tools.has("forge_pr_close")).toBe(true);
@@ -140,7 +146,7 @@ describe("four-opencode-git", () => {
     process.env.FOUR_GIT_LEGACY_TOOLS = "1";
     const { tools } = await setupV2();
 
-    expect(tools.size).toBe(62);
+    expect(tools.size).toBe(67);
     expect(tools.has("gh_issue_list")).toBe(true);
     expect(tools.has("gitlab_mr_create")).toBe(true);
     expect(tools.has("forgejo_pr_comments")).toBe(true);
@@ -156,7 +162,7 @@ describe("four-opencode-git", () => {
 
     expect(typeof hooks["experimental.chat.system.transform"]).toBe("function");
     const toolMap = hooks.tool as Record<string, unknown>;
-    expect(Object.keys(toolMap)).toHaveLength(37);
+    expect(Object.keys(toolMap)).toHaveLength(41);
     expect(toolMap.git_diff).toBeDefined();
     expect(toolMap.gh_issue_list).toBeUndefined();
   });
@@ -181,7 +187,7 @@ describe("four-opencode-git", () => {
     }
   });
 
-  test("V2 names equal the V1 buildToolMap names exactly (37 and 62)", async () => {
+  test("V2 names equal the V1 buildToolMap names exactly (41 and 67)", async () => {
     delete process.env.FOUR_GIT_LEGACY_TOOLS;
     const { tools } = await setupV2();
     const v1 = await (
@@ -189,7 +195,7 @@ describe("four-opencode-git", () => {
     )({ client: undefined });
     const v1Names = Object.keys(v1.tool as Record<string, unknown>).sort();
     expect([...tools.keys()].sort()).toEqual(v1Names);
-    expect(v1Names).toHaveLength(37);
+    expect(v1Names).toHaveLength(41);
 
     process.env.FOUR_GIT_LEGACY_TOOLS = "1";
     const legacy = await setupV2();
@@ -198,7 +204,7 @@ describe("four-opencode-git", () => {
     )({ client: undefined });
     const v1LegacyNames = Object.keys(v1Legacy.tool as Record<string, unknown>).sort();
     expect([...legacy.tools.keys()].sort()).toEqual(v1LegacyNames);
-    expect(v1LegacyNames).toHaveLength(62);
+    expect(v1LegacyNames).toHaveLength(67);
   });
 
   test("toV2Registration applies zod defaults when input is omitted", async () => {

@@ -43,20 +43,20 @@ argument; they receive the resolved absolute path.
 
 stdout carries JSON-RPC only in server mode; `--help` and `--list-tools` print their
 text to stdout and exit. Diagnostics go to stderr. `FOUR_GIT_LEGACY_TOOLS=1`
-also applies to the MCP entry (legacy profile: 62 tools instead of 37). Both counts
+also applies to the MCP entry (legacy profile: 67 tools instead of 41). Both counts
 are registry totals: read-only mode — the default — registers only the non-mutating
-ones (18 of 37, 30 of 62 with the legacy profile).
+ones (18 of 41, 30 of 67 with the legacy profile).
 `Tool.Result` is mapped to a single text block — `title`, `metadata` and
 `attachments` are dropped (no MCP channel for them on a call result).
 
-## Tools (37 default · 62 with legacy profile)
+## Tools (41 default · 67 with legacy profile)
 
 > **Legacy provider tools:** the provider-specific `gh_*`, `gitlab_*` and `forgejo_*` tools that
 > **duplicate** `forge_*` / `issue_list` (issue + PR create/list/view/close/comments/review/merge,
 > status) are **off by default**. Set `FOUR_GIT_LEGACY_TOOLS=1` to re-enable them (and restart
 > opencode). Use the forge-agnostic `forge_*` tools instead — they detect GitHub/GitLab/Forgejo from
 > the origin remote. `git_*`, `issue_list`, every `forge_*` tool and the provider-only tools with no
-> `forge_*` equivalent (`gh_bot_review`, `gh_branch_cleanup`, `gh_release_info`, `gh_pr_comment`,
+> `forge_*` equivalent (`gh_bot_review`, `gh_release_info`, `gh_pr_comment`,
 > `forgejo_repo_list`, `forgejo_repo_create`, `forgejo_repo_archive`,
 > `gitlab_mr_comment`) are always on.
 
@@ -85,6 +85,38 @@ Clean tree → `tree      clean`; no upstream → `branch    main (no upstream)`
 the `remote` line is omitted. Detached HEAD reports the 7-char short OID. Pass
 `verbose: true` to append up to 10 changed paths. A missing repo returns
 `Not a git repository.` rather than throwing.
+
+### Git write tools (5) — #124 part A, `--allow-write` only
+
+All five are classified mutating: in read-only mode (the MCP default) they are not registered.
+One line of output each (`git_worktree list` and `forge_branch_cleanup`: one line per entry).
+They refuse a doubtful state instead of guessing.
+
+- `git_fetch` — fetch one remote with `--prune` (no tags), optional single ref; reports refs
+  new/updated/pruned
+- `git_pull` — fast-forward the current branch to its upstream (fetch + `merge --ff-only`);
+  refuses a detached HEAD, a missing upstream, uncommitted changes to tracked files and a
+  diverged branch
+- `git_branch` — `create` (from a ref, default `HEAD`, never tracking it; `switch: true` checks it
+  out), `switch` (local branch, or a new one tracking `<remote>/<name>`; refuses tracked changes),
+  `delete` (never the current, a checked-out or a default branch; `-d` only — a branch not merged
+  by ancestry is deleted only when the forge reports a merged PR/MR with exactly its head, which
+  covers squash merges; `remote: true` also deletes it on the forge when a merged PR/MR has its
+  head or it is contained in the default branch, protected branches refused)
+- `git_worktree` — `add` (new branch from a ref, or an existing branch), `list`, `remove` (refuses
+  the main, a locked or a dirty worktree incl. untracked files; never `--force`; the branch stays)
+- `forge_branch_cleanup` — GitHub, GitLab and Forgejo: lists (`dry_run`, the default) or deletes
+  remote branches whose merged PR/MR from the same repository has exactly their head, or whose
+  head is contained in the default branch (checked locally after a fetch). Never the default or a
+  protected branch; `limit` caps deletions per run. Replaces `gh_branch_cleanup` (now legacy).
+
+**Credentials for fetch/pull** — never the credential helper, so no browser or OAuth prompt:
+`-c credential.helper=`, `GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never`,
+`http.followRedirects=false`. An `https://` remote whose scheme, host and port equal a configured
+`FORGEJO_HOST_*`/`GITLAB_HOST_*` gets that token through a `GIT_ASKPASS` script that reads it from
+the git child's environment — never in argv, a URL or `.git/config`, and redacted from any output.
+`github.com` over https uses `gh auth git-credential`. ssh remotes stay with ssh; any other https
+host gets no credentials. Network git commands are killed after 120 s.
 
 ### Analysis dispatcher (1)
 
@@ -224,7 +256,7 @@ output is unchanged.
 - `gh_issue_list`, `gh_issue_close` (zombie detection)
 - `gh_issue_create` — create an issue; validates labels/assignees first, any unknown one aborts before the single POST
 - `gh_pr_comments` — conversation, review verdicts and inline comments (GraphQL `reviewThreads`), each with its full text; marks open human threads
-- `gh_branch_cleanup` (dry_run first), `gh_release_info`, `gh_bot_review`
+- `gh_branch_cleanup` (GitHub only, dry_run first — legacy, use `forge_branch_cleanup`), `gh_release_info`, `gh_bot_review`
 - `gh_issue_view` — issue detail: state, labels, full body, comment count
 - `gh_issue_edit` — edit an issue title/body (duplicate of `forge_issue_edit`)
 - `gh_pr_close` — close a PR without merging, with an optional comment

@@ -1,0 +1,229 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2025-2026 Four Bytes
+
+/**
+ * Authentication for git commands that talk to a remote (#124): fetch, pull,
+ * push. Never through the user's credential-helper chain, so no browser or
+ * OAuth window can open.
+ *
+ * - The credential helpers are switched off (`-c credential.helper=`), terminal
+ *   prompts too (`GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never`).
+ * - An https remote whose origin (scheme + host + port) equals a configured
+ *   Forgejo or GitLab host gets that host's token through `GIT_ASKPASS`: a tiny
+ *   script that prints a value from the child's environment. The token is never
+ *   in argv, never in `.git/config`, never in a URL.
+ * - github.com over https uses `gh auth git-credential` (non-interactive), so
+ *   the token stays with the gh CLI.
+ * - Redirects are not followed (`http.followRedirects=false`): the token reaches
+ *   only the configured host (#15).
+ * - ssh remotes are left to ssh as before; any other https host gets no token.
+ */
+
+import { chmodSync, existsSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { forgejoVars, resolveForgejoConfig } from './forgejo-utils';
+import { gitlabVars, resolveGitLabConfig } from './gitlab-utils';
+
+export type GitAuthMode = 'ssh' | 'token' | 'gh' | 'none';
+
+export interface GitAuthPlan {
+  mode: GitAuthMode;
+  /** `forgejo` / `gitlab` for a token, else null. */
+  forge: 'forgejo' | 'gitlab' | null;
+  /** Lowercase host the credentials are for, null for ssh/none. */
+  host: string | null;
+  /** Global `-c` options, placed before the git subcommand. */
+  configArgs: string[];
+  /** Extra environment for the git child process only. */
+  env: Record<string, string>;
+  /** Secret to redact from any output, '' when none. */
+  secret: string;
+}
+
+/** Always set: no helper chain, no prompt, no redirect. */
+const BASE_ARGS = ['-c', 'credential.helper=', '-c', 'http.followRedirects=false'];
+const BASE_ENV = { GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' };
+
+const ASKPASS_USER = 'FOUR_GIT_ASKPASS_USER';
+const ASKPASS_PASS = 'FOUR_GIT_ASKPASS_PASS';
+
+/** `https://Host:443/x` → `https://host` (default port dropped), null for non-https. */
+function httpsOrigin(url: string): string | null {
+  try {
+    const u = new URL(url);
+    if (u.protocol !== 'https:' || !u.hostname) return null;
+    return `https://${u.hostname.toLowerCase()}${u.port && u.port !== '443' ? `:${u.port}` : ''}`;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Pure: which credentials a remote URL gets. `vars` are the `FORGEJO_*` and
+ * `GITLAB_*` variables (secrets file + environment). Exported for tests.
+ */
+export function planGitAuth(
+  remoteUrl: string | null,
+  vars: { forgejo: Record<string, string | undefined>; gitlab: Record<string, string | undefined> },
+  askpassPath: string
+): GitAuthPlan {
+  const plain = (mode: GitAuthMode, host: string | null = null): GitAuthPlan => ({
+    mode,
+    forge: null,
+    host,
+    configArgs: [...BASE_ARGS],
+    env: { ...BASE_ENV },
+    secret: '',
+  });
+
+  const url = (remoteUrl ?? '').trim();
+  if (url === '') return plain('none');
+  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(url) || /^ssh:\/\//i.test(url)) {
+    // scp-like `git@host:o/r.git`, `ssh://…`, local paths: not ours to authenticate.
+    return plain(/^(?:ssh:\/\/|[^/@]+@[^:/]+:)/i.test(url) ? 'ssh' : 'none');
+  }
+
+  const origin = httpsOrigin(url);
+  // http:// never gets a token; credentials already in the URL are left alone.
+  if (origin === null || /^https:\/\/[^/]*@/i.test(url)) return plain('none');
+  const host = new URL(origin).hostname;
+
+  if (host === 'github.com') {
+    const p = plain('gh', host);
+    p.configArgs.push('-c', 'credential.https://github.com.helper=!gh auth git-credential');
+    return p;
+  }
+
+  for (const forge of ['forgejo', 'gitlab'] as const) {
+    const resolved =
+      forge === 'forgejo' ? resolveForgejoConfig(url, vars.forgejo) : resolveGitLabConfig(url, vars.gitlab);
+    if (!resolved.ok) continue;
+    // Same origin only: scheme https, same host and port as the configured entry.
+    if (httpsOrigin(resolved.config.host) !== origin) continue;
+    return {
+      mode: 'token',
+      forge,
+      host,
+      configArgs: [...BASE_ARGS],
+      env: {
+        ...BASE_ENV,
+        GIT_ASKPASS: askpassPath,
+        [ASKPASS_USER]: 'oauth2',
+        [ASKPASS_PASS]: resolved.config.token,
+      },
+      secret: resolved.config.token,
+    };
+  }
+  return plain('none', host);
+}
+
+/** The askpass script content: answers from the child's environment only. */
+export const ASKPASS_SCRIPT = `#!/bin/sh
+case "$1" in
+  Username*) printf '%s\\n' "$${ASKPASS_USER}" ;;
+  *) printf '%s\\n' "$${ASKPASS_PASS}" ;;
+esac
+`;
+
+let askpassFile: string | null = null;
+
+/** Writes the askpass script once per process into a private temp dir (0700). */
+export function askpassPath(): string {
+  if (askpassFile && existsSync(askpassFile)) return askpassFile;
+  const dir = mkdtempSync(join(tmpdir(), 'four-git-askpass-'));
+  chmodSync(dir, 0o700);
+  const file = join(dir, 'askpass.sh');
+  writeFileSync(file, ASKPASS_SCRIPT, { mode: 0o700 });
+  askpassFile = file;
+  return file;
+}
+
+/** URL of `remote` (push URL when `push`), or null. */
+export async function remoteUrl(cwd: string, remote: string, push = false): Promise<string | null> {
+  const proc = Bun.spawn(['git', 'remote', 'get-url', ...(push ? ['--push'] : []), remote], {
+    cwd,
+    stdout: 'pipe',
+    stderr: 'pipe',
+  });
+  const code = await proc.exited;
+  if (code !== 0) return null;
+  return (await new Response(proc.stdout).text()).trim() || null;
+}
+
+/** Plan for a remote of the repo at `cwd`, reading the configured hosts. */
+export async function gitAuthFor(cwd: string, remote: string, push = false): Promise<GitAuthPlan> {
+  const url = await remoteUrl(cwd, remote, push);
+  return planGitAuth(url, { forgejo: forgejoVars(), gitlab: gitlabVars() }, askpassPath());
+}
+
+export interface GitResult {
+  ok: boolean;
+  code: number;
+  stdout: string;
+  stderr: string;
+}
+
+/** Replace every occurrence of `secret` (if any) with `***`. */
+export function redact(text: string, secret: string): string {
+  return secret ? text.split(secret).join('***') : text;
+}
+
+/** Network git commands are killed after this long, so a dead host never hangs a tool. */
+export const GIT_NETWORK_TIMEOUT_MS = 120_000;
+
+/**
+ * Runs `git <configArgs> <args>` with the plan's environment. Never throws on a
+ * non-zero exit; output is trimmed and redacted. Killed after `timeoutMs`.
+ */
+export async function runGitAuthed(
+  args: string[],
+  cwd: string,
+  plan: GitAuthPlan,
+  timeoutMs = GIT_NETWORK_TIMEOUT_MS
+): Promise<GitResult> {
+  const proc = Bun.spawn(['git', ...plan.configArgs, ...args], {
+    cwd,
+    stdout: 'pipe',
+    stderr: 'pipe',
+    stdin: 'ignore',
+    env: { ...process.env, ...plan.env },
+  });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<null>((resolve) => {
+    timer = setTimeout(() => {
+      proc.kill();
+      resolve(null);
+    }, timeoutMs);
+  });
+  // Race, not await: a helper child (git-remote-https) may keep the pipes open after the kill.
+  const done = await Promise.race([
+    Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]),
+    timeout,
+  ]);
+  clearTimeout(timer);
+  if (done === null) {
+    return { ok: false, code: -1, stdout: '', stderr: `timed out after ${Math.round(timeoutMs / 1000)}s` };
+  }
+  const [code, stdout, stderr] = done;
+  return {
+    ok: code === 0,
+    code,
+    stdout: redact(stdout.trim(), plan.secret),
+    stderr: redact(stderr.trim(), plan.secret),
+  };
+}
+
+/** One-line description for tool output, e.g. `token for git.example.com`. */
+export function describeAuth(plan: GitAuthPlan): string {
+  switch (plan.mode) {
+    case 'token':
+      return `${plan.forge} token for ${plan.host}`;
+    case 'gh':
+      return 'gh credentials for github.com';
+    case 'ssh':
+      return 'ssh';
+    default:
+      return plan.host ? `no credentials for ${plan.host}` : 'no credentials';
+  }
+}

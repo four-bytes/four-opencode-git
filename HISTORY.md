@@ -1,5 +1,27 @@
 # HISTORY — four-opencode-git
 
+## 0.16.0 — git write tools, part A (#124)
+- New, mutating (only with `--allow-write`): `git_fetch` (prune, optional ref), `git_pull`
+  (fast-forward only), `git_branch` (create / switch / delete, `remote: true` deletes on the forge),
+  `git_worktree` (add / list / remove), `forge_branch_cleanup` (dry run by default). One line of
+  output; they refuse a dirty tree, a detached HEAD, a diverged branch, the current, a checked-out
+  or a default branch instead of guessing. New branches never track their start point.
+- Branch deletion never forces blindly: a branch not merged by ancestry (squash/rebase merge) is
+  deleted only when the forge reports a merged PR/MR from the same repository with exactly its
+  head. Remote deletion and `forge_branch_cleanup` work on GitHub (`gh`), GitLab and Forgejo (API
+  with the configured host token); protected and default branches are never touched.
+- Network auth for fetch/pull (`src/lib/git-auth.ts`): no credential helper and no prompts (no
+  browser/OAuth window), redirects not followed; an https remote on exactly a configured
+  Forgejo/GitLab origin gets its token via a `GIT_ASKPASS` script reading the child's environment
+  (never argv, URL or `.git/config`; redacted from output); `github.com` uses
+  `gh auth git-credential`; ssh unchanged; other hosts get nothing. Network git is killed after 120 s.
+- `gh_branch_cleanup` moves to the legacy profile (`FOUR_GIT_LEGACY_TOOLS=1`); `forge_branch_cleanup`
+  replaces it on all forges. Tool counts: 41 default (18 read-only), 67 legacy (30 read-only).
+- Tests: `tests/git-write-tools.test.ts` (real repos with a bare remote), `tests/git-auth.test.ts`
+  (credential plan per host, askpass, redaction, a real git run against a hang-up port, timeout),
+  `tests/forge-branches.test.ts` (Forgejo/GitLab recorded API answers), `tests/forge-branches-github.test.ts`.
+- Part B follows: `git_commit`, `git_push`, post-merge cleanup.
+
 ## 0.15.1 — Review follow-ups for #128/#129 (#132)
 - `forge_pr_threads` `since` is strict ISO 8601 (`YYYY-MM-DD` or `YYYY-MM-DDThh:mm[:ss[.f]]` with
   optional `Z`/`±hh:mm`): calendar-checked (`2026-02-30` is rejected, not rolled over), `12/14/2026`

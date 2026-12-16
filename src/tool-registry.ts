@@ -14,6 +14,11 @@ import { gitDiffTool } from './tools/git-diff';
 import { gitStatusTool } from './tools/git-status';
 import { gitLogStructuredTool } from './tools/git-log-structured';
 import { gitAnalyze } from './tools/git-analyze';
+import { gitFetchTool } from './tools/git-fetch';
+import { gitPullTool } from './tools/git-pull';
+import { gitBranchTool } from './tools/git-branch';
+import { gitWorktreeTool } from './tools/git-worktree';
+import { forgeBranchCleanupTool } from './tools/forge-branch-cleanup';
 import { ghIssueListTool } from './tools/gh-issue-list';
 import { ghIssueCloseTool } from './tools/gh-issue-close';
 import { ghIssueCreateTool } from './tools/gh-issue-create';
@@ -92,6 +97,10 @@ export function buildToolMap(legacyEnabled: boolean): Record<string, ToolDefinit
     git_status: gitStatusTool,
     git_log_structured: gitLogStructuredTool,
     git_analyze: gitAnalyze,
+    git_fetch: gitFetchTool,
+    git_pull: gitPullTool,
+    git_branch: gitBranchTool,
+    git_worktree: gitWorktreeTool,
     issue_list: issueListTool,
     forge_issue_close: forgeIssueCloseTool,
     forge_issue_create: forgeIssueCreateTool,
@@ -117,10 +126,10 @@ export function buildToolMap(legacyEnabled: boolean): Record<string, ToolDefinit
     forge_workflow_dispatch: forgeWorkflowDispatchTool,
     forge_ci_runs: forgeCiRunsTool,
     forge_ci_log: forgeCiLogTool,
+    forge_branch_cleanup: forgeBranchCleanupTool,
 
     // ── Always on: provider-specific tools with no forge_* equivalent ──
     gh_bot_review: ghBotReviewTool,
-    gh_branch_cleanup: ghBranchCleanupTool,
     gh_release_info: ghReleaseInfoTool,
     gh_pr_comment: ghPrCommentTool,
     forgejo_repo_list: forgejoRepoListTool,
@@ -132,6 +141,7 @@ export function buildToolMap(legacyEnabled: boolean): Record<string, ToolDefinit
     ...(legacyEnabled
       ? {
           gh_issue_list: ghIssueListTool,
+          gh_branch_cleanup: ghBranchCleanupTool, // GitHub-only predecessor of forge_branch_cleanup
           gh_issue_close: ghIssueCloseTool,
           gh_issue_create: ghIssueCreateTool,
           gh_pr_status: ghPrStatusTool,
