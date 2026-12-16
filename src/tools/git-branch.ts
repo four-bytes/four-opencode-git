@@ -157,6 +157,7 @@ export const gitBranchTool = tool({
     const action = args.action as Action;
     const name = String(args.name ?? '').trim();
     const remote = (args.remote_name as string | undefined)?.trim() || 'origin';
+    if (remote.startsWith('-')) return `✗ git_branch: invalid remote "${remote}"`;
     if (!(await validBranchName(cwd, name))) return `✗ git_branch: invalid branch name "${name}"`;
     logDebugEvent('git_branch.start', { action, name });
     try {

@@ -21,6 +21,10 @@ export const gitPullTool = tool({
     if (!upstream.ok) return `✗ git_pull ${branch}: no upstream branch set`;
     const remote = (await git(['config', '--get', `branch.${branch}.remote`], cwd)).stdout || 'origin';
     const merge = (await git(['config', '--get', `branch.${branch}.merge`], cwd)).stdout;
+    // Config values reach git fetch as arguments: refuse option-like or refspec values.
+    if (remote.startsWith('-') || merge.startsWith('-') || merge.includes(':')) {
+      return `✗ git_pull ${branch}: refusing branch.${branch}.remote/.merge from config (${remote} ${merge})`;
+    }
     if (remote === '.') return `✗ git_pull ${branch}: upstream is a local branch (${upstream.stdout}) — nothing to fetch`;
 
     logDebugEvent('git_pull.start', { branch, upstream: upstream.stdout });

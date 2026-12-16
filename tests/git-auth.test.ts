@@ -6,10 +6,10 @@
 // a prompt and without the token in its output.
 
 import { describe, expect, it } from 'bun:test';
-import { mkdtempSync } from 'node:fs';
+import { existsSync, mkdtempSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { ASKPASS_SCRIPT, askpassPath, planGitAuth, redact, runGitAuthed } from '../src/lib/git-auth';
+import { dirname, join } from 'node:path';
+import { ASKPASS_SCRIPT, askpassPath, cleanupAskpass, planGitAuth, redact, runGitAuthed } from '../src/lib/git-auth';
 import { gitFetchTool } from '../src/tools/git-fetch';
 
 const TOKEN = 'tok-0123456789abcdef';
@@ -30,7 +30,10 @@ describe('planGitAuth', () => {
       GIT_TERMINAL_PROMPT: '0',
       GCM_INTERACTIVE: 'never',
     });
-    expect(p.configArgs).toEqual(['-c', 'credential.helper=', '-c', 'http.followRedirects=false']);
+    expect(p.configArgs).toEqual([
+      '-c', 'credential.helper=', '-c', 'core.askPass=', '-c', 'http.followRedirects=false',
+      '-c', 'core.askPass=/askpass.sh',
+    ]);
     expect(p.configArgs.join(' ')).not.toContain(TOKEN);
   });
 
@@ -46,7 +49,8 @@ describe('planGitAuth', () => {
     expect(plan('https://git.example.test.evil.test/a/b.git')).toMatchObject({ mode: 'none' });
     expect(plan('https://user:pw@git.example.test/acme/widgets.git')).toMatchObject({ mode: 'none', secret: '' });
     for (const p of [plan('http://git.example.test/a/b'), plan('https://evil.example.test/a/b')]) {
-      expect(p.env.GIT_ASKPASS).toBeUndefined();
+      expect(p.env).toMatchObject({ GIT_ASKPASS: '', SSH_ASKPASS: '', SSH_ASKPASS_REQUIRE: 'never' });
+      expect(p.configArgs).toContain('core.askPass=');
       expect(p.configArgs).toContain('credential.helper=');
     }
   });
@@ -58,6 +62,7 @@ describe('planGitAuth', () => {
     expect(gh.mode).toBe('gh');
     expect(gh.configArgs).toEqual([
       '-c', 'credential.helper=',
+      '-c', 'core.askPass=',
       '-c', 'http.followRedirects=false',
       '-c', 'credential.https://github.com.helper=!gh auth git-credential',
     ]);
@@ -76,6 +81,18 @@ describe('askpass and redaction', () => {
     expect(user.stdout.toString()).toBe('oauth2\n');
     expect(pass.stdout.toString()).toBe(`${TOKEN}\n`);
     expect(ASKPASS_SCRIPT).not.toContain(TOKEN);
+  });
+
+  it('keeps the script in a private dir (0700) and removes it on cleanup', () => {
+    const path = askpassPath();
+    expect(askpassPath()).toBe(path);
+    expect(statSync(path).mode & 0o777).toBe(0o700);
+    expect(statSync(dirname(path)).mode & 0o777).toBe(0o700);
+    cleanupAskpass();
+    expect(existsSync(dirname(path))).toBe(false);
+    const fresh = askpassPath();
+    expect(fresh).not.toBe(path);
+    expect(existsSync(fresh)).toBe(true);
   });
 
   it('redacts the secret wherever it appears', () => {
@@ -125,5 +142,39 @@ describe('real git run against a local https port that hangs up', () => {
     // A shell alias that sleeps stands in for a dead host.
     const r = await runGitAuthed(['-c', 'alias.wait=!sleep 5', 'wait'], repo, p, 200);
     expect(r).toMatchObject({ ok: false, stderr: 'timed out after 0s' });
+  });
+});
+
+describe('inherited askpass programs are ignored', () => {
+  it('neither GIT_ASKPASS, SSH_ASKPASS nor core.askPass from the environment is ever run', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'git-auth-askpass-'));
+    const marker = join(dir, 'ran');
+    const evil = join(dir, 'evil.sh');
+    writeFileSync(evil, `#!/bin/sh\ntouch ${marker}\necho secret\n`, { mode: 0o700 });
+    const server = Bun.listen({ hostname: '127.0.0.1', port: 0, socket: { open: (s) => s.end(), data() {} } });
+    const repo = mkdtempSync(join(tmpdir(), 'git-auth-'));
+    Bun.spawnSync(['git', 'init', '-q'], { cwd: repo });
+    Bun.spawnSync(['git', 'config', 'core.askPass', evil], { cwd: repo });
+    const saved = { g: process.env.GIT_ASKPASS, s: process.env.SSH_ASKPASS };
+    process.env.GIT_ASKPASS = evil;
+    process.env.SSH_ASKPASS = evil;
+    try {
+      // An http remote (mode none) that wants credentials would normally fall back to askpass.
+      const p = planGitAuth(`http://127.0.0.1:${server.port}/a/b.git`, VARS, '/askpass.sh');
+      expect(p.mode).toBe('none');
+      const r = await runGitAuthed(['ls-remote', `http://127.0.0.1:${server.port}/a/b.git`], repo, p, 10000);
+      expect(r.ok).toBe(false);
+      expect(existsSync(marker)).toBe(false);
+      const direct = Bun.spawnSync(
+        ['git', ...p.configArgs, 'credential', 'fill'],
+        { cwd: repo, env: { ...process.env, ...p.env }, stdin: Buffer.from('protocol=https\nhost=example.test\n\n') }
+      );
+      expect(direct.exitCode).not.toBe(0);
+      expect(existsSync(marker)).toBe(false);
+    } finally {
+      server.stop(true);
+      if (saved.g === undefined) delete process.env.GIT_ASKPASS; else process.env.GIT_ASKPASS = saved.g;
+      if (saved.s === undefined) delete process.env.SSH_ASKPASS; else process.env.SSH_ASKPASS = saved.s;
+    }
   });
 });

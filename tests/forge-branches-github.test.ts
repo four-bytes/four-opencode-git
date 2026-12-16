@@ -31,6 +31,9 @@ function answer(args: string[]): string {
     return JSON.stringify([
       { number: 3, headRefName: 'feat/x', headRefOid: B, isCrossRepository: false },
       { number: 4, headRefName: 'feat/fork-name', headRefOid: C, isCrossRepository: true },
+      // Field missing or null: unknown counts as a fork.
+      { number: 5, headRefName: 'feat/fork-name', headRefOid: C },
+      { number: 6, headRefName: 'feat/fork-name', headRefOid: C, isCrossRepository: null },
     ]);
   }
   if (args[0] === 'api' && args[1] === '--method' && args[2] === 'DELETE') return '';

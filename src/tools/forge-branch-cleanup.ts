@@ -61,6 +61,7 @@ export const forgeBranchCleanupTool = tool({
     const dryRun = args.dry_run !== false;
     const limit = Math.max(1, Math.floor((args.limit as number | undefined) ?? 100));
     const remote = (args.remote_name as string | undefined)?.trim() || 'origin';
+    if (remote.startsWith('-')) return `✗ forge_branch_cleanup: invalid remote "${remote}"`;
 
     const resolved = await resolveForgeContext(cwd, {
       backend: args.backend as Backend | undefined,

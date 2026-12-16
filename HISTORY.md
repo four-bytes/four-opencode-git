@@ -20,6 +20,14 @@
 - Tests: `tests/git-write-tools.test.ts` (real repos with a bare remote), `tests/git-auth.test.ts`
   (credential plan per host, askpass, redaction, a real git run against a hang-up port, timeout),
   `tests/forge-branches.test.ts` (Forgejo/GitLab recorded API answers), `tests/forge-branches-github.test.ts`.
+- Review hardening: option-like `remote`/`ref` values are refused in `fetchRemote`/`remoteUrl`
+  themselves (every caller), in `git_branch`/`forge_branch_cleanup` `remote_name` and in
+  `branch.<name>.remote/.merge` read by `git_pull`; `git_fetch.ref` accepts no refspec (`+`, `:`;
+  `refs/` only under heads/tags), so a fetch never moves a local branch. Inherited `GIT_ASKPASS`,
+  `SSH_ASKPASS` and `core.askPass` are neutralised (empty `GIT_ASKPASS`, `-c core.askPass=`,
+  `SSH_ASKPASS_REQUIRE=never`), set only in token mode. The askpass dir is reused per process and
+  removed on exit. Fork detection fails closed: unknown head repo (Forgejo), missing source project
+  id (GitLab) or `isCrossRepository` not `false` (GitHub) never count as this repository.
 - Part B follows: `git_commit`, `git_push`, post-merge cleanup.
 
 ## 0.15.1 — Review follow-ups for #128/#129 (#132)

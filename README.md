@@ -111,8 +111,10 @@ They refuse a doubtful state instead of guessing.
   protected branch; `limit` caps deletions per run. Replaces `gh_branch_cleanup` (now legacy).
 
 **Credentials for fetch/pull** — never the credential helper, so no browser or OAuth prompt:
-`-c credential.helper=`, `GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never`,
-`http.followRedirects=false`. An `https://` remote whose scheme, host and port equal a configured
+`-c credential.helper=`, `-c core.askPass=`, `GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never`,
+`http.followRedirects=false`; inherited `GIT_ASKPASS`/`SSH_ASKPASS` are blanked, so no askpass
+program from the environment or config ever runs. Option-like remote/ref values are refused and
+`git_fetch` takes no refspec. An `https://` remote whose scheme, host and port equal a configured
 `FORGEJO_HOST_*`/`GITLAB_HOST_*` gets that token through a `GIT_ASKPASS` script that reads it from
 the git child's environment — never in argv, a URL or `.git/config`, and redacted from any output.
 `github.com` over https uses `gh auth git-credential`. ssh remotes stay with ssh; any other https

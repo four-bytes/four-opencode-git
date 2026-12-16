@@ -19,9 +19,9 @@
  * - ssh remotes are left to ssh as before; any other https host gets no token.
  */
 
-import { chmodSync, existsSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { forgejoVars, resolveForgejoConfig } from './forgejo-utils';
 import { gitlabVars, resolveGitLabConfig } from './gitlab-utils';
 
@@ -41,9 +41,24 @@ export interface GitAuthPlan {
   secret: string;
 }
 
-/** Always set: no helper chain, no prompt, no redirect. */
-const BASE_ARGS = ['-c', 'credential.helper=', '-c', 'http.followRedirects=false'];
-const BASE_ENV = { GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' };
+/** Always set: no helper chain, no askpass program from config, no redirect. */
+const BASE_ARGS = ['-c', 'credential.helper=', '-c', 'core.askPass=', '-c', 'http.followRedirects=false'];
+/**
+ * Always set: no prompt of any kind. An empty `GIT_ASKPASS` stops git from falling back to
+ * `core.askPass` or an inherited `SSH_ASKPASS`; ssh itself is told never to ask either.
+ */
+const BASE_ENV = {
+  GIT_TERMINAL_PROMPT: '0',
+  GCM_INTERACTIVE: 'never',
+  GIT_ASKPASS: '',
+  SSH_ASKPASS: '',
+  SSH_ASKPASS_REQUIRE: 'never',
+};
+
+/** True for a value git would read as an option (argument injection), e.g. `--upload-pack=x`. */
+export function looksLikeOption(value: string): boolean {
+  return value.startsWith('-');
+}
 
 const ASKPASS_USER = 'FOUR_GIT_ASKPASS_USER';
 const ASKPASS_PASS = 'FOUR_GIT_ASKPASS_PASS';
@@ -105,7 +120,7 @@ export function planGitAuth(
       mode: 'token',
       forge,
       host,
-      configArgs: [...BASE_ARGS],
+      configArgs: [...BASE_ARGS, '-c', `core.askPass=${askpassPath}`],
       env: {
         ...BASE_ENV,
         GIT_ASKPASS: askpassPath,
@@ -127,8 +142,12 @@ esac
 `;
 
 let askpassFile: string | null = null;
+let cleanupRegistered = false;
 
-/** Writes the askpass script once per process into a private temp dir (0700). */
+/**
+ * Writes the askpass script once per process into a private temp dir (0700) and
+ * reuses it; the dir is removed when the process exits (see `cleanupAskpass`).
+ */
 export function askpassPath(): string {
   if (askpassFile && existsSync(askpassFile)) return askpassFile;
   const dir = mkdtempSync(join(tmpdir(), 'four-git-askpass-'));
@@ -136,11 +155,23 @@ export function askpassPath(): string {
   const file = join(dir, 'askpass.sh');
   writeFileSync(file, ASKPASS_SCRIPT, { mode: 0o700 });
   askpassFile = file;
+  if (!cleanupRegistered) {
+    cleanupRegistered = true;
+    process.once('exit', cleanupAskpass);
+  }
   return file;
+}
+
+/** Removes the askpass dir; the next `askpassPath()` writes a fresh one. */
+export function cleanupAskpass(): void {
+  if (!askpassFile) return;
+  rmSync(dirname(askpassFile), { recursive: true, force: true });
+  askpassFile = null;
 }
 
 /** URL of `remote` (push URL when `push`), or null. */
 export async function remoteUrl(cwd: string, remote: string, push = false): Promise<string | null> {
+  if (looksLikeOption(remote)) return null;
   const proc = Bun.spawn(['git', 'remote', 'get-url', ...(push ? ['--push'] : []), remote], {
     cwd,
     stdout: 'pipe',

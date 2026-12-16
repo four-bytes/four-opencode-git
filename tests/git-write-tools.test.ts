@@ -8,7 +8,8 @@ import { describe, expect, it } from 'bun:test';
 import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { gitFetchTool } from '../src/tools/git-fetch';
+import { fetchRemote, gitFetchTool } from '../src/tools/git-fetch';
+import { remoteUrl } from '../src/lib/git-auth';
 import { gitPullTool } from '../src/tools/git-pull';
 import { gitBranchTool } from '../src/tools/git-branch';
 import { gitWorktreeTool, parseWorktrees } from '../src/tools/git-worktree';
@@ -79,7 +80,29 @@ describe('git_fetch', () => {
   it('fails in one line for an unknown remote and rejects option-like input', async () => {
     const { work } = setup();
     expect(await run(gitFetchTool, { remote: 'nope' }, work)).toStartWith('✗ git_fetch nope:');
-    expect(await run(gitFetchTool, { ref: '--upload-pack=x' }, work)).toBe('✗ git_fetch: remote/ref must not start with "-"');
+    expect(await run(gitFetchTool, { ref: '--upload-pack=x' }, work)).toBe('✗ git_fetch: invalid ref "--upload-pack=x" — a branch or tag name, not a refspec');
+    expect(await run(gitFetchTool, { remote: '--upload-pack=touch /tmp/x' }, work)).toBe('✗ git_fetch: invalid remote "--upload-pack=touch /tmp/x"');
+  });
+
+  it('refuses refspecs, so a fetch can never move a local branch', async () => {
+    const { work, other } = setup();
+    commit(other, 'b.txt', 'b\n', 'b');
+    sh(other, 'push', '-q', 'origin', 'main');
+    const before = sh(work, 'rev-parse', 'main');
+    sh(work, 'switch', '-q', '-c', 'side');
+    for (const ref of ['+refs/heads/main:refs/heads/main', 'main:main', 'refs/remotes/origin/main', '+main']) {
+      expect(await run(gitFetchTool, { ref }, work)).toStartWith(`✗ git_fetch: invalid ref "${ref}"`);
+    }
+    expect(sh(work, 'rev-parse', 'main')).toBe(before);
+    expect(await run(gitFetchTool, { ref: 'refs/heads/main' }, work)).toStartWith('✓ fetched origin refs/heads/main:');
+    expect(sh(work, 'rev-parse', 'main')).toBe(before);
+  });
+
+  it('fetchRemote itself refuses option-like input from any caller', async () => {
+    const { work } = setup();
+    expect(await fetchRemote(work, '--upload-pack=touch x')).toEqual({ ok: false, error: 'invalid remote "--upload-pack=touch x"' });
+    expect(await fetchRemote(work, 'origin', '--exec=x')).toMatchObject({ ok: false });
+    expect(await remoteUrl(work, '--get-url')).toBeNull();
   });
 });
 
@@ -107,6 +130,16 @@ describe('git_pull', () => {
 
     sh(work, 'checkout', '-q', '--detach');
     expect(await run(gitPullTool, {}, work)).toBe('✗ git_pull: HEAD is detached — switch to a branch first');
+  });
+
+  it('refuses an option-like upstream remote from config (it can resolve as @{u})', async () => {
+    const { work } = setup();
+    sh(work, 'config', 'remote.--upload-pack=touch pwned.url', '/nonexistent');
+    sh(work, 'config', 'remote.--upload-pack=touch pwned.fetch', '+refs/heads/*:refs/remotes/x/*');
+    sh(work, 'update-ref', 'refs/remotes/x/main', 'HEAD');
+    sh(work, 'config', 'branch.main.remote', '--upload-pack=touch pwned');
+    expect(await run(gitPullTool, {}, work)).toStartWith('✗ git_pull main: refusing branch.main.remote/.merge from config');
+    expect(existsSync(join(work, 'pwned'))).toBe(false);
   });
 
   it('refuses a branch without upstream', async () => {
@@ -179,6 +212,9 @@ describe('git_branch', () => {
       '✗ git_branch delete: feat/cur is checked out in another worktree — remove it first'
     );
     expect(await run(gitBranchTool, { action: 'delete', name: 'ghost' }, work)).toBe('✗ git_branch delete: no local branch ghost');
+    expect(await run(gitBranchTool, { action: 'delete', name: 'x', remote: true, remote_name: '--upload-pack=x' }, work)).toBe(
+      '✗ git_branch: invalid remote "--upload-pack=x"'
+    );
   });
 });
 

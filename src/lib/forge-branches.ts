@@ -97,7 +97,8 @@ function githubApi(repo: string, cwd: string): ForgeBranchApi {
         if (!Array.isArray(prs)) return fail('gh pr list returned no list');
         const heads = new Map<string, MergedHead[]>();
         for (const pr of prs) {
-          if (pr?.isCrossRepository === true) continue;
+          // Only PRs known to come from this repository; unknown counts as a fork.
+          if (pr?.isCrossRepository !== false) continue;
           addHead(heads, pr?.headRefName, { number: Number(pr?.number), sha: String(pr?.headRefOid ?? '') });
         }
         return ok({ heads, truncated: prs.length >= GH_PR_LIMIT });
@@ -149,7 +150,9 @@ function forgejoBranchApi(repo: string, cwd: string): Result<ForgeBranchApi> {
       const heads = new Map<string, MergedHead[]>();
       for (const pr of list) {
         if (pr?.merged !== true) continue;
-        const sameRepo = pr?.head?.repo?.full_name === undefined || pr.head.repo.full_name === pr?.base?.repo?.full_name;
+        // Unknown head repo (deleted fork: null) counts as a fork, never as this repository.
+        const headRepo = pr?.head?.repo?.full_name;
+        const sameRepo = typeof headRepo === 'string' && headRepo !== '' && headRepo === pr?.base?.repo?.full_name;
         if (!sameRepo) continue;
         addHead(heads, pr?.head?.ref, { number: Number(pr?.number), sha: String(pr?.head?.sha ?? '') });
       }
@@ -210,7 +213,9 @@ function gitlabBranchApi(project: string, cwd: string): Result<ForgeBranchApi> {
       if (!r.ok) return r;
       const heads = new Map<string, MergedHead[]>();
       for (const mr of r.value.items) {
-        if (mr?.source_project_id !== undefined && mr.source_project_id !== mr?.target_project_id) continue;
+        // Same project only: both ids known and equal; a missing id counts as a fork.
+        const source = mr?.source_project_id;
+        if (typeof source !== 'number' || source !== mr?.target_project_id) continue;
         addHead(heads, mr?.source_branch, { number: Number(mr?.iid), sha: String(mr?.sha ?? '') });
       }
       return ok({ heads, truncated: r.value.truncated });

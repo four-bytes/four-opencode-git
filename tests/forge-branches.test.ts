@@ -143,6 +143,9 @@ function forgejoRoutes(r: Repo, extra: Route = () => undefined): Route {
                     { number: 6, merged: false, head: { ref: 'feat/open', sha: r.open, repo: { full_name: 'acme/widgets' } }, base: { repo: { full_name: 'acme/widgets' } } },
                     // Same branch name in a fork.
                     { number: 8, merged: true, head: { ref: 'feat/open', sha: r.open, repo: { full_name: 'someone/widgets' } }, base: { repo: { full_name: 'acme/widgets' } } },
+                    // Deleted fork (head.repo null) and missing head repo: unknown counts as a fork.
+                    { number: 9, merged: true, head: { ref: 'feat/open', sha: r.open, repo: null }, base: { repo: { full_name: 'acme/widgets' } } },
+                    { number: 10, merged: true, head: { ref: 'feat/open', sha: r.open }, base: { repo: { full_name: 'acme/widgets' } } },
                   ]
                 : [],
             }
@@ -180,6 +183,16 @@ describe('forge_branch_cleanup on Forgejo', () => {
     // The fetch stub deleted nothing on the bare remote, but the local tracking refs are gone.
     expect(Bun.spawnSync(['git', 'rev-parse', '--verify', '--quiet', 'refs/remotes/local/feat/squashed'], { cwd: r.work }).exitCode).not.toBe(0);
     expect(sh(r.work, 'rev-parse', 'refs/remotes/local/feat/open')).toBe(r.open);
+  });
+
+  it('refuses an option-like remote_name before running git', async () => {
+    const r = repo(`${FJ}/acme/widgets.git`);
+    secrets(`FORGEJO_HOST_T=${FJ}\nFORGEJO_TOKEN_T=fj-token\n`);
+    const calls = stubFetch(forgejoRoutes(r));
+    expect(await forgeBranchCleanupTool.execute({ remote_name: '--upload-pack=touch /tmp/pwned' }, ctx(r.work))).toBe(
+      '✗ forge_branch_cleanup: invalid remote "--upload-pack=touch /tmp/pwned"'
+    );
+    expect(calls).toHaveLength(0);
   });
 
   it('reports a refused deletion per branch and respects limit', async () => {
@@ -252,6 +265,9 @@ function gitlabRoutes(r: Repo): Route {
               json: [
                 { iid: 12, source_branch: 'feat/squashed', sha: r.squashed, source_project_id: 1, target_project_id: 1 },
                 { iid: 13, source_branch: 'feat/open', sha: r.open, source_project_id: 2, target_project_id: 1 },
+                // Missing source project id: unknown counts as a fork.
+                { iid: 14, source_branch: 'feat/open', sha: r.open, target_project_id: 1 },
+                { iid: 15, source_branch: 'feat/open', sha: r.open, source_project_id: null, target_project_id: 1 },
               ],
             }
           : method === 'DELETE' && url.startsWith(`${GL_API}/repository/branches/`)
