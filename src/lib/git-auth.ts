@@ -22,6 +22,7 @@
 import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { formatDuration } from './duration';
 import { forgejoVars, resolveForgejoConfig } from './forgejo-utils';
 import { gitlabVars, resolveGitLabConfig } from './gitlab-utils';
 
@@ -352,7 +353,7 @@ export async function runGitAuthed(
     err.reader.cancel().catch(() => {});
   }
   if (done === 'timeout') {
-    return { ok: false, code: -1, stdout: '', stderr: `timed out after ${Math.round(timeoutMs / 1000)}s` };
+    return { ok: false, code: -1, stdout: '', stderr: `timed out after ${formatDuration(timeoutMs)}` };
   }
   const code = done === 'overflow' ? -1 : done[0];
   // In tail mode the head was dropped, so a token may be cut at the start: redact both ends.

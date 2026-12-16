@@ -4,7 +4,7 @@
 import { tool } from '@opencode-ai/plugin';
 import { forgeBranchApi, type MergedHead, type RemoteBranch } from '../lib/forge-branches';
 import { resolveForgeContext, type Backend } from '../lib/forge-resolver';
-import { git, short } from '../lib/git-write';
+import { git, sameRepoAsOrigin, short } from '../lib/git-write';
 import { logDebugEvent } from '../lib/debug-logger';
 import { fetchRemote } from './git-fetch';
 
@@ -26,15 +26,22 @@ export function selectCleanup(
   defaultBranch: string,
   heads: Map<string, MergedHead[]>,
   contained: (sha: string) => boolean,
-  prRef: (n: number) => string
-): { candidates: CleanupCandidate[]; kept: number; protectedCount: number } {
+  prRef: (n: number) => string,
+  openHeads: Set<string> = new Set()
+): { candidates: CleanupCandidate[]; kept: number; protectedCount: number; openCount: number } {
   const candidates: CleanupCandidate[] = [];
   let kept = 0;
   let protectedCount = 0;
+  let openCount = 0;
   for (const b of branches) {
     if (b.name === defaultBranch) continue;
     if (b.protected) {
       protectedCount++;
+      continue;
+    }
+    // Deleting the head branch of an open PR/MR closes it, merged-looking or not.
+    if (openHeads.has(b.name)) {
+      openCount++;
       continue;
     }
     const pr = heads.get(b.name)?.find((h) => h.sha === b.sha);
@@ -43,12 +50,29 @@ export function selectCleanup(
     else kept++;
   }
   candidates.sort((a, b) => a.name.localeCompare(b.name));
-  return { candidates, kept, protectedCount };
+  return { candidates, kept, protectedCount, openCount };
+}
+
+/** Branches whose qualification depends on the ancestry check (the only ones worth a git call). */
+export function needsAncestryCheck(
+  branches: RemoteBranch[],
+  defaultBranch: string,
+  heads: Map<string, MergedHead[]>,
+  openHeads: Set<string>
+): RemoteBranch[] {
+  return branches.filter(
+    (b) =>
+      b.name !== defaultBranch &&
+      !b.protected &&
+      !openHeads.has(b.name) &&
+      b.sha !== '' &&
+      !heads.get(b.name)?.some((h) => h.sha === b.sha)
+  );
 }
 
 export const forgeBranchCleanupTool = tool({
   description:
-    'Find (dry_run, the default) or delete merged remote branches on GitHub, GitLab or Forgejo. A branch qualifies when a merged PR/MR from the same repository has exactly its head commit (squash merges included) or when its head is contained in the default branch (checked locally after a fetch --prune). Never the default branch, never a protected branch. Deletion goes through the forge API with the configured host token (GitHub: gh); the matching remote-tracking refs are removed locally. One line per branch. Replaces gh_branch_cleanup.',
+    'Find (dry_run, the default) or delete merged remote branches on GitHub, GitLab or Forgejo. A branch qualifies when a merged PR/MR from the same repository has exactly its head commit (squash merges included) or when its head is contained in the default branch (checked locally after a fetch --prune). Never the default branch, a protected branch or the head branch of an open PR/MR (from this repository; an incomplete open list refuses deletion). remote_name must point to the same repository as origin. Deletion goes through the forge API with the configured host token (GitHub: gh); the matching remote-tracking refs are removed locally. One line per branch. Replaces gh_branch_cleanup.',
   args: {
     dry_run: tool.schema.boolean().optional().describe('List only, delete nothing (default: true)'),
     limit: tool.schema.number().optional().describe('Delete at most this many branches in one run (default: 100)'),
@@ -62,6 +86,11 @@ export const forgeBranchCleanupTool = tool({
     const limit = Math.max(1, Math.floor((args.limit as number | undefined) ?? 100));
     const remote = (args.remote_name as string | undefined)?.trim() || 'origin';
     if (remote.startsWith('-')) return `✗ forge_branch_cleanup: invalid remote "${remote}"`;
+    // The forge is resolved from origin: another remote must be the same repository, or the
+    // API would delete on one repo while fetch/prune act on another.
+    if (!(await sameRepoAsOrigin(cwd, remote))) {
+      return `✗ forge_branch_cleanup: remote ${remote} is not the same repository as origin (the forge is resolved from origin)`;
+    }
 
     const resolved = await resolveForgeContext(cwd, {
       backend: args.backend as Backend | undefined,
@@ -78,23 +107,39 @@ export const forgeBranchCleanupTool = tool({
     const fetched = await fetchRemote(cwd, remote);
     if (!fetched.ok) notes.push(`fetch failed (${fetched.error}) — "contained" check skipped`);
 
-    const [def, list, merged] = await Promise.all([api.defaultBranch(), api.listBranches(), api.mergedHeads()]);
+    const [def, list, merged, open] = await Promise.all([api.defaultBranch(), api.listBranches(), api.mergedHeads(), api.openHeads()]);
+    const kind = backend === 'gitlab' ? 'MRs' : 'PRs';
     if (!def.ok) return `✗ forge_branch_cleanup: default branch: ${def.error}`;
     if (!list.ok) return `✗ forge_branch_cleanup: branches: ${list.error}`;
-    if (!merged.ok) return `✗ forge_branch_cleanup: merged ${backend === 'gitlab' ? 'MRs' : 'PRs'}: ${merged.error}`;
+    if (!merged.ok) return `✗ forge_branch_cleanup: merged ${kind}: ${merged.error}`;
+    if (!open.ok) return `✗ forge_branch_cleanup: open ${kind}: ${open.error}`;
+    // Fail closed: with an incomplete open list, a branch an unseen open PR/MR uses could be deleted.
+    if (open.value.truncated && !dryRun) return `✗ forge_branch_cleanup: open ${kind} list truncated (count cap) — nothing deleted`;
+    if (open.value.truncated) notes.push(`open ${kind} list truncated — dry run only`);
     if (list.value.truncated) notes.push('branch list truncated (count cap) — run again after deleting');
     if (merged.value.truncated) notes.push('merged PR/MR list truncated — older merges only qualify via "contained"');
 
     const defaultSha = list.value.branches.find((b) => b.name === def.value)?.sha ?? '';
     const containedCache = new Map<string, boolean>();
-    for (const b of list.value.branches) {
-      if (!fetched.ok || !defaultSha || !b.sha || b.name === def.value) continue;
-      const r = await git(['merge-base', '--is-ancestor', b.sha, defaultSha], cwd);
-      containedCache.set(b.sha, r.ok);
+    if (fetched.ok && defaultSha) {
+      // Only branches the ancestry check can still qualify: not protected, not used by an
+      // open PR/MR, not already matched by a merged head. One git call per distinct head.
+      for (const b of needsAncestryCheck(list.value.branches, def.value, merged.value.heads, open.value.names)) {
+        if (containedCache.has(b.sha)) continue;
+        const r = await git(['merge-base', '--is-ancestor', b.sha, defaultSha], cwd);
+        containedCache.set(b.sha, r.ok);
+      }
     }
-    const sel = selectCleanup(list.value.branches, def.value, merged.value.heads, (sha) => containedCache.get(sha) === true, (n) => api.prRef(n));
+    const sel = selectCleanup(
+      list.value.branches,
+      def.value,
+      merged.value.heads,
+      (sha) => containedCache.get(sha) === true,
+      (n) => api.prRef(n),
+      open.value.names
+    );
 
-    const head = `FORGE BRANCH CLEANUP — ${backend} ${decodeURIComponent(repo!)} — ${dryRun ? 'DRY RUN' : 'DELETE'}: ${sel.candidates.length} merged of ${list.value.branches.length} branch(es); ${sel.kept} unmerged and ${sel.protectedCount} protected kept, default ${def.value} kept`;
+    const head = `FORGE BRANCH CLEANUP — ${backend} ${decodeURIComponent(repo!)} — ${dryRun ? 'DRY RUN' : 'DELETE'}: ${sel.candidates.length} merged of ${list.value.branches.length} branch(es); ${sel.kept} unmerged, ${sel.openCount} with an open ${kind.slice(0, -1)} and ${sel.protectedCount} protected kept, default ${def.value} kept`;
     const lines = [head, ...notes.map((n) => `  note: ${n}`)];
 
     if (dryRun) {

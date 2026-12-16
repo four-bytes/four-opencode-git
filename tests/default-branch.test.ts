@@ -123,7 +123,7 @@ describe('live lookup is bounded', () => {
     );
     // Bun resolves executables from the PATH it started with: run in a child with the fake gh first.
     const r = Bun.spawnSync(['bun', script], { cwd: dir, env: { ...process.env, PATH: `${bin}:${process.env.PATH}` }, stdout: 'pipe', stderr: 'pipe' });
-    expect(r.stdout.toString().trim()).toBe('gh timed out after 0s true');
+    expect(r.stdout.toString().trim()).toBe('gh timed out after 300ms true');
   }, 20000);
 });
 

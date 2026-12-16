@@ -28,13 +28,27 @@ export const gitPullTool = tool({
     if (remote === '.') return `✗ git_pull ${branch}: upstream is a local branch (${upstream.stdout}) — nothing to fetch`;
 
     logDebugEvent('git_pull.start', { branch, upstream: upstream.stdout });
+    // Fetch exactly the upstream branch into its tracking ref; a custom remote.<name>.fetch
+    // (--refmap=) can never update another ref, and submodules are not fetched.
+    const tracking = (await git(['rev-parse', '--symbolic-full-name', '@{u}'], cwd)).stdout;
+    if (!merge.startsWith('refs/heads/') || !tracking.startsWith('refs/remotes/')) {
+      return `✗ git_pull ${branch}: upstream ${merge || '?'} → ${tracking || '?'} is not a remote branch`;
+    }
     const plan = await gitAuthFor(cwd, remote);
-    const fetched = await runGitAuthed(['fetch', '--no-tags', remote, merge || branch], cwd, plan);
+    const fetched = await runGitAuthed(
+      ['fetch', '--no-tags', '--no-recurse-submodules', '--refmap=', remote, `+${merge}:${tracking}`],
+      cwd,
+      plan
+    );
     if (!fetched.ok) return `✗ git_pull ${branch}: fetch failed: ${gitError(fetched)} (${describeAuth(plan)})`;
 
     const before = (await git(['rev-parse', 'HEAD'], cwd)).stdout;
     const target = (await git(['rev-parse', '@{u}'], cwd)).stdout;
     if (before === target) return `✓ ${branch} is up to date with ${upstream.stdout} (${short(before)})`;
+    if ((await git(['merge-base', '--is-ancestor', '@{u}', 'HEAD'], cwd)).ok) {
+      const ahead = (await git(['rev-list', '--count', '@{u}..HEAD'], cwd)).stdout;
+      return `✓ ${branch} is ahead of ${upstream.stdout} by ${ahead} commit(s) — nothing to pull`;
+    }
     const ff = await git(['merge-base', '--is-ancestor', 'HEAD', '@{u}'], cwd);
     if (!ff.ok) return `✗ git_pull ${branch}: diverged from ${upstream.stdout} — not a fast-forward, nothing changed`;
 

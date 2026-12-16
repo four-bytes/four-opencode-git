@@ -6,6 +6,8 @@
  * Wraps `gh` CLI commands with error handling and repo resolution.
  */
 
+import { formatDuration } from './duration';
+
 // ────────────────────────────────────────────────────────────────
 // Types
 // ────────────────────────────────────────────────────────────────
@@ -61,7 +63,7 @@ export async function runGh(args: string[], cwd: string, timeout = 30000, signal
   const exited = await Promise.race([proc.exited, stopped]);
   clearTimeout(timer);
   if (onAbort) signal?.removeEventListener('abort', onAbort);
-  if (exited === 'timeout') throw new Error(`gh timed out after ${Math.round(timeout / 1000)}s`);
+  if (exited === 'timeout') throw new Error(`gh timed out after ${formatDuration(timeout)}`);
   if (exited === 'aborted') throw new Error('gh aborted');
   const exitCode = exited;
   const stderr = await new Response(proc.stderr).text();

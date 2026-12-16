@@ -38,6 +38,11 @@ export interface ForgeBranchApi {
   listBranches(): Promise<Result<{ branches: RemoteBranch[]; truncated: boolean }>>;
   /** Branch name → merged PRs/MRs from the same repository with that head. */
   mergedHeads(): Promise<Result<{ heads: Map<string, MergedHead[]>; truncated: boolean }>>;
+  /**
+   * Branch names an open PR/MR still uses as its head. Fails closed: only a PR/MR known to
+   * come from a fork is left out. Deleting such a branch would close its PR/MR.
+   */
+  openHeads(): Promise<Result<{ names: Set<string>; truncated: boolean }>>;
   deleteBranch(name: string): Promise<Result<true>>;
 }
 
@@ -107,6 +112,24 @@ function githubApi(repo: string, cwd: string): ForgeBranchApi {
         return fail(msg(err));
       }
     },
+    async openHeads() {
+      try {
+        const raw = await runGh(
+          ['pr', 'list', '--repo', repo, '--state', 'open', '--limit', String(GH_PR_LIMIT), '--json', 'headRefName,isCrossRepository'],
+          cwd
+        );
+        const prs = JSON.parse(raw);
+        if (!Array.isArray(prs)) return fail('gh pr list returned no list');
+        const names = new Set<string>();
+        for (const pr of prs) {
+          if (pr?.isCrossRepository === true) continue;
+          if (typeof pr?.headRefName === 'string') names.add(pr.headRefName);
+        }
+        return ok({ names, truncated: prs.length >= GH_PR_LIMIT });
+      } catch (err) {
+        return fail(msg(err));
+      }
+    },
     async deleteBranch(name) {
       try {
         await runGh(['api', '--method', 'DELETE', `repos/${repo}/git/refs/heads/${segments(name)}`, '--silent'], cwd);
@@ -158,6 +181,18 @@ function forgejoBranchApi(repo: string, cwd: string): Result<ForgeBranchApi> {
         addHead(heads, pr?.head?.ref, { number: Number(pr?.number), sha: String(pr?.head?.sha ?? '') });
       }
       return ok({ heads, truncated: list.length >= FORGEJO_PAGES * FORGEJO_PAGE_SIZE });
+    },
+    async openHeads() {
+      const r = await forgejoApiAll(`/repos/${repo}/pulls?state=open`, config, FORGEJO_PAGES);
+      if (!r.ok) return fail(r.error ?? `HTTP ${r.status}`);
+      const list: any[] = Array.isArray(r.data) ? r.data : [];
+      const names = new Set<string>();
+      for (const pr of list) {
+        const headRepo = pr?.head?.repo?.full_name;
+        const fork = typeof headRepo === 'string' && headRepo !== '' && headRepo !== pr?.base?.repo?.full_name;
+        if (!fork && typeof pr?.head?.ref === 'string') names.add(pr.head.ref);
+      }
+      return ok({ names, truncated: list.length >= FORGEJO_PAGES * FORGEJO_PAGE_SIZE });
     },
     async deleteBranch(name) {
       const r = await forgejoApi(`/repos/${repo}/branches/${segments(name)}`, config, { method: 'DELETE' });
@@ -220,6 +255,17 @@ function gitlabBranchApi(project: string, cwd: string): Result<ForgeBranchApi> {
         addHead(heads, mr?.source_branch, { number: Number(mr?.iid), sha: String(mr?.sha ?? '') });
       }
       return ok({ heads, truncated: r.value.truncated });
+    },
+    async openHeads() {
+      const r = await pages(`projects/${id}/merge_requests?state=opened`);
+      if (!r.ok) return r;
+      const names = new Set<string>();
+      for (const mr of r.value.items) {
+        const source = mr?.source_project_id;
+        const fork = typeof source === 'number' && source !== mr?.target_project_id;
+        if (!fork && typeof mr?.source_branch === 'string') names.add(mr.source_branch);
+      }
+      return ok({ names, truncated: r.value.truncated });
     },
     async deleteBranch(name) {
       const r = await gitlabApi(`projects/${id}/repository/branches/${encodeURIComponent(name)}`, config, { method: 'DELETE' });

@@ -36,6 +36,10 @@ function answer(args: string[]): string {
       { number: 6, headRefName: 'feat/fork-name', headRefOid: C, isCrossRepository: null },
     ]);
   }
+  if (joined.startsWith('pr list --repo acme/widgets --state open')) {
+    // Same-repo head kept; a fork head of the same name does not keep the branch.
+    return JSON.stringify([{ headRefName: 'feat/fork-name', isCrossRepository: true }]);
+  }
   if (args[0] === 'api' && args[1] === '--method' && args[2] === 'DELETE') return '';
   throw new Error(`unexpected gh ${joined}`);
 }

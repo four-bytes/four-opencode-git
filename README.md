@@ -29,7 +29,7 @@ their Zod → JSON-Schema conversion must share one `zod` instance, otherwise ev
 |---|---|
 | `--root <dir>` | **Mandatory for server mode.** Every tool's default working directory. Missing / not a directory → exit 2 on stderr. Not needed with `--help` or `--list-tools`. |
 | `--read-only` | Default. Mutating tools are **not registered**, so they never appear in `tools/list`. |
-| `--allow-write` | Registers the mutating tools (issue/PR/label/reaction writes, workflow dispatch, repo archive, branch delete). |
+| `--allow-write` | Registers the mutating tools (issue/PR/label/reaction writes, workflow dispatch, repo archive, branch delete, and the git write tools: fetch, pull, branch, worktree, commit, push, post-merge cleanup, forge branch cleanup). |
 | `--list-tools` | Prints the tool list for the current mode and exits 0. |
 | `--help` | Usage, exit 0. |
 
@@ -89,26 +89,35 @@ the `remote` line is omitted. Detached HEAD reports the 7-char short OID. Pass
 ### Git write tools (8) — #124, `--allow-write` only
 
 All eight are classified mutating: in read-only mode (the MCP default) they are not registered.
-One line of output each (`git_worktree list` and `forge_branch_cleanup`: one line per entry).
-They refuse a doubtful state instead of guessing.
+`forge_branch_cleanup` is a forge tool, but it is listed here with the branch tools it belongs to
+and is not counted among the 24 forge-agnostic tools below.
+`add`/`remove`/`delete`-style actions print one line; list output (`git_worktree list`,
+`forge_branch_cleanup`) is a header plus one line per entry. Each action refuses the states that
+are unsafe for it (see below) instead of guessing; `git_fetch` only touches remote-tracking refs
+and therefore runs on a dirty tree.
 
-- `git_fetch` — fetch one remote with `--prune` (no tags), optional single ref; reports refs
-  new/updated/pruned
+- `git_fetch` — fetch one configured remote with `--prune` (no tags, no submodules), optional
+  single ref; an explicit refspec into `refs/remotes/<remote>/` (a custom `remote.<name>.fetch` is
+  ignored); reports refs new/updated/pruned
 - `git_pull` — fast-forward the current branch to its upstream (fetch + `merge --ff-only`);
   refuses a detached HEAD, a missing upstream, uncommitted changes to tracked files and a
-  diverged branch
+  diverged branch; a branch only ahead of its upstream is reported, not refused
 - `git_branch` — `create` (from a ref, default `HEAD`, never tracking it; `switch: true` checks it
   out), `switch` (local branch, or a new one tracking `<remote>/<name>`; refuses tracked changes),
   `delete` (never the current, a checked-out or a default branch; `-d` only — a branch not merged
   by ancestry is deleted only when the forge reports a merged PR/MR with exactly its head, which
   covers squash merges; `remote: true` also deletes it on the forge when a merged PR/MR has its
-  head or it is contained in the default branch, protected branches refused)
+  head or it is contained in the default branch after a fresh fetch of it; refuses a protected
+  branch, the head of an open PR/MR, a branch missing from a truncated listing and a remote that is
+  not the same repository as origin)
 - `git_worktree` — `add` (new branch from a ref, or an existing branch), `list`, `remove` (refuses
-  the main, a locked or a dirty worktree incl. untracked files; never `--force`; the branch stays)
+  the main, a locked or a dirty worktree incl. untracked files, an unfinished merge/rebase, and
+  ignored files such as `.env` unless `discard_ignored: true`; never `--force`; the branch stays)
 - `forge_branch_cleanup` — GitHub, GitLab and Forgejo: lists (`dry_run`, the default) or deletes
   remote branches whose merged PR/MR from the same repository has exactly their head, or whose
-  head is contained in the default branch (checked locally after a fetch). Never the default or a
-  protected branch; `limit` caps deletions per run. Replaces `gh_branch_cleanup` (now legacy).
+  head is contained in the default branch (checked locally after a fetch). Never the default, a
+  protected branch or the head of an open PR/MR (an incomplete open list refuses deletion);
+  `remote_name` must be the same repository as origin; `limit` caps deletions per run. Replaces `gh_branch_cleanup` (now legacy).
 - `git_commit` — `paths` (stages exactly those, new/changed/deleted, and commits only them), `all`
   (every tracked change) or what is staged; refuses a detached HEAD, a default/protected branch, an
   unfinished merge/rebase and an empty commit; never adds a co-author or tool signature and refuses
@@ -129,8 +138,9 @@ push and cleanup the default is asked live — forge API for a forge-hosted `ori
 `<remote>/HEAD` only adds to it. The forge lookup is capped at 5 s, ls-remote at 20 s; if no
 source answers and nothing is cached, the tool refuses (an empty remote has no default yet).
 
-**Credentials for fetch/pull** — never the credential helper, so no browser or OAuth prompt:
-`-c credential.helper=`, `-c core.askPass=`, `GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never`,
+**Credentials for fetch/pull/push** — the inherited credential-helper chain is switched off, so no
+browser or OAuth prompt (the only helper is the host-scoped `gh auth git-credential` for
+`github.com`, see below): `-c credential.helper=`, `-c core.askPass=`, `GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never`,
 `http.followRedirects=false`; inherited `GIT_ASKPASS`/`SSH_ASKPASS` are blanked, so no askpass
 program from the environment or config ever runs. Option-like remote/ref values are refused and
 `git_fetch` takes no refspec. An `https://` remote whose scheme, host and port equal a configured

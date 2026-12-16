@@ -4,7 +4,7 @@
 import { existsSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import { tool } from '@opencode-ai/plugin';
-import { git, gitError, localBranchExists, refExists, short, validBranchName } from '../lib/git-write';
+import { git, gitError, inProgressReason, localBranchExists, refExists, short, validBranchName } from '../lib/git-write';
 import { logDebugEvent } from '../lib/debug-logger';
 
 interface Worktree {
@@ -66,7 +66,7 @@ async function add(cwd: string, path: string, branch: string, from: string | und
   return `✓ worktree ${path} on new ${branch} from ${start} (${short((await git(['rev-parse', branch], cwd)).stdout)})`;
 }
 
-async function remove(cwd: string, path: string): Promise<string> {
+async function remove(cwd: string, path: string, discardIgnored: boolean): Promise<string> {
   const r = await git(['worktree', 'list', '--porcelain'], cwd);
   if (!r.ok) return `✗ git_worktree remove: ${gitError(r)}`;
   const trees = parseWorktrees(r.stdout);
@@ -81,6 +81,17 @@ async function remove(cwd: string, path: string): Promise<string> {
     if (!status.ok) return `✗ git_worktree remove: ${gitError(status)}`;
     const changes = status.stdout.split('\n').filter((l) => l.trim() !== '').length;
     if (changes > 0) return `✗ git_worktree remove: ${path} has ${changes} uncommitted or untracked file(s) — nothing removed`;
+    // A clean status does not rule out a pending merge/rebase (e.g. merge --no-commit -s ours).
+    const busy = await inProgressReason(tree.path);
+    if (busy) return `✗ git_worktree remove: ${path} has ${busy} — nothing removed`;
+    // git worktree remove deletes ignored files (.env, node_modules, builds) without asking.
+    if (!discardIgnored) {
+      const ignored = await git(['status', '--porcelain=v1', '--ignored=matching'], tree.path);
+      const n = ignored.ok ? ignored.stdout.split('\n').filter((l) => l.startsWith('!! ')).length : 0;
+      if (n > 0) {
+        return `✗ git_worktree remove: ${path} has ${n} ignored path(s) (e.g. .env, build output) that would be deleted — discard_ignored:true to remove anyway`;
+      }
+    }
   }
   // No --force: git refuses on its own if anything is left to lose.
   const rm = await git(['worktree', 'remove', tree.path], cwd);
@@ -90,12 +101,13 @@ async function remove(cwd: string, path: string): Promise<string> {
 
 export const gitWorktreeTool = tool({
   description:
-    'Manage worktrees. add: new worktree at path on a new branch from a ref (default HEAD, never tracking it), or on an existing branch when from is omitted; refuses an existing path. list: one line per worktree (path, branch, head; main marked). remove: refuses the main worktree, a locked one and any worktree with uncommitted or untracked files; never --force; the branch is kept. One line for add/remove.',
+    'Manage worktrees. add: new worktree at path on a new branch from a ref (default HEAD, never tracking it), or on an existing branch when from is omitted; refuses an existing path. list: one line per worktree (path, branch, head; main marked). remove: refuses the main worktree, a locked one, any worktree with uncommitted or untracked files or an unfinished merge/rebase, and one with ignored files (deleted by the removal) unless discard_ignored:true; never --force; the branch is kept. One line for add/remove.',
   args: {
     action: tool.schema.enum(['add', 'list', 'remove']).describe('add | list | remove'),
     path: tool.schema.string().optional().describe('add/remove: worktree path (relative to the repository or absolute)'),
     branch: tool.schema.string().optional().describe('add: branch for the worktree (new unless it exists)'),
     from: tool.schema.string().optional().describe('add: start point for a new branch (default HEAD), e.g. origin/main'),
+    discard_ignored: tool.schema.boolean().optional().describe('remove: also when ignored files (.env, node_modules, builds) would be deleted (default false)'),
   },
   async execute(args, ctx) {
     const cwd = ctx.directory;
@@ -110,7 +122,7 @@ export const gitWorktreeTool = tool({
       if (!branch) return '✗ git_worktree add: branch is required';
       return add(cwd, path, branch, (args.from as string | undefined)?.trim() || undefined);
     }
-    if (action === 'remove') return remove(cwd, path);
+    if (action === 'remove') return remove(cwd, path, args.discard_ignored === true);
     return `✗ git_worktree: unknown action ${String(action)}`;
   },
 });

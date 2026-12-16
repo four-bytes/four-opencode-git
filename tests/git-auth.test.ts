@@ -5,12 +5,23 @@
 // the askpass script, redaction, and a real git run that must fail fast without
 // a prompt and without the token in its output.
 
-import { describe, expect, it } from 'bun:test';
-import { existsSync, mkdtempSync, statSync, writeFileSync } from 'node:fs';
+import { afterAll, describe, expect, it } from 'bun:test';
+import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { ASKPASS_SCRIPT, askpassPath, cleanupAskpass, planGitAuth, redact, runGitAuthed } from '../src/lib/git-auth';
 import { gitFetchTool } from '../src/tools/git-fetch';
+
+/** Temp dirs of this file, removed after the suite. */
+const tempDirs: string[] = [];
+function tempDir(prefix: string): string {
+  const d = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(d);
+  return d;
+}
+afterAll(() => {
+  for (const d of tempDirs) rmSync(d, { recursive: true, force: true });
+});
 
 const TOKEN = 'tok-0123456789abcdef';
 const VARS = {
@@ -106,7 +117,7 @@ describe('real git run against a local https port that hangs up', () => {
     // Accepts and closes at once: the TLS handshake fails immediately, no network needed.
     const server = Bun.listen({ hostname: '127.0.0.1', port: 0, socket: { open: (s) => s.end(), data() {} } });
     const port = server.port;
-    const repo = mkdtempSync(join(tmpdir(), 'git-auth-'));
+    const repo = tempDir('git-auth-');
     Bun.spawnSync(['git', 'init', '-q'], { cwd: repo });
     Bun.spawnSync(['git', 'remote', 'add', 'origin', `https://127.0.0.1:${port}/acme/widgets.git`], { cwd: repo });
     process.env.FORGEJO_HOST_LOOP = `https://127.0.0.1:${port}`;
@@ -127,7 +138,7 @@ describe('real git run against a local https port that hangs up', () => {
   });
 
   it('runGitAuthed redacts the secret from git output', async () => {
-    const repo = mkdtempSync(join(tmpdir(), 'git-auth-'));
+    const repo = tempDir('git-auth-');
     Bun.spawnSync(['git', 'init', '-q'], { cwd: repo });
     const p = planGitAuth(null, VARS, '/askpass.sh');
     const r = await runGitAuthed(['rev-parse', '--verify', `refs/heads/${TOKEN}`], repo, { ...p, secret: TOKEN });
@@ -136,24 +147,42 @@ describe('real git run against a local https port that hangs up', () => {
   });
 
   it('kills a git command that outlives its timeout', async () => {
-    const repo = mkdtempSync(join(tmpdir(), 'git-auth-'));
+    const repo = tempDir('git-auth-');
     Bun.spawnSync(['git', 'init', '-q'], { cwd: repo });
     const p = planGitAuth(null, VARS, '/askpass.sh');
     // A shell alias that sleeps stands in for a dead host.
     const r = await runGitAuthed(['-c', 'alias.wait=!sleep 5', 'wait'], repo, p, 200);
-    expect(r).toMatchObject({ ok: false, stderr: 'timed out after 0s' });
+    expect(r).toMatchObject({ ok: false, stderr: 'timed out after 200ms' });
   });
 });
 
 describe('inherited askpass programs are ignored', () => {
   it('neither GIT_ASKPASS, SSH_ASKPASS nor core.askPass from the environment is ever run', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'git-auth-askpass-'));
+    const dir = tempDir('git-auth-askpass-');
     const marker = join(dir, 'ran');
     const evil = join(dir, 'evil.sh');
     writeFileSync(evil, `#!/bin/sh\ntouch ${marker}\necho secret\n`, { mode: 0o700 });
-    const server = Bun.listen({ hostname: '127.0.0.1', port: 0, socket: { open: (s) => s.end(), data() {} } });
-    const repo = mkdtempSync(join(tmpdir(), 'git-auth-'));
+    // Answers every request with a Basic challenge, so git does ask for credentials.
+    const server = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      fetch: () => new Response('', { status: 401, headers: { 'WWW-Authenticate': 'Basic realm="t"' } }),
+    });
+    const repo = tempDir('git-auth-');
     Bun.spawnSync(['git', 'init', '-q'], { cwd: repo });
+    // Control: plain git does run the inherited askpass against this server.
+    // Async spawn: spawnSync would block the event loop and with it this in-process server.
+    const control = Bun.spawn(['git', 'ls-remote', `http://127.0.0.1:${server.port}/a/b.git`], {
+      cwd: repo,
+      env: { ...process.env, GIT_ASKPASS: evil, GIT_TERMINAL_PROMPT: '0' },
+      stdout: 'ignore',
+      stderr: 'ignore',
+    });
+    const killer = setTimeout(() => control.kill(), 10000);
+    await control.exited;
+    clearTimeout(killer);
+    expect(existsSync(marker)).toBe(true);
+    rmSync(marker);
     Bun.spawnSync(['git', 'config', 'core.askPass', evil], { cwd: repo });
     const saved = { g: process.env.GIT_ASKPASS, s: process.env.SSH_ASKPASS };
     process.env.GIT_ASKPASS = evil;
@@ -181,12 +210,12 @@ describe('inherited askpass programs are ignored', () => {
 
 describe('ssh mode at runtime', () => {
   it('git hands ssh a blank SSH_ASKPASS and SSH_ASKPASS_REQUIRE=never, whatever the environment says', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'git-auth-ssh-'));
+    const dir = tempDir('git-auth-ssh-');
     const seen = join(dir, 'seen');
     const fakeSsh = join(dir, 'ssh.sh');
     // Stands in for ssh: records the askpass environment it receives, then fails like a refused login.
     writeFileSync(fakeSsh, `#!/bin/sh\nprintf '%s|%s|%s' "$SSH_ASKPASS" "$SSH_ASKPASS_REQUIRE" "$GIT_ASKPASS" > ${seen}\nexit 255\n`, { mode: 0o700 });
-    const repo = mkdtempSync(join(tmpdir(), 'git-auth-'));
+    const repo = tempDir('git-auth-');
     Bun.spawnSync(['git', 'init', '-q'], { cwd: repo });
     const saved = { cmd: process.env.GIT_SSH_COMMAND, ask: process.env.SSH_ASKPASS, req: process.env.SSH_ASKPASS_REQUIRE };
     process.env.GIT_SSH_COMMAND = fakeSsh;

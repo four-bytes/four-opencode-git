@@ -8,7 +8,7 @@
 - Test: `bun test`
 
 ## Tool Stack (44 default · 70 with the legacy profile)
-**`forge_*` replaces the DUPLICATE provider-specific tools** — only `gh_*`/`gitlab_*`/`forgejo_*` tools that duplicate `forge_*`/`issue_list` are registered with `FOUR_GIT_LEGACY_TOOLS=1` (default off). Provider-only tools with no `forge_*` equivalent (`gh_bot_review`, `gh_release_info`, `gh_pr_comment`, `gh_pr_close`, `forgejo_repo_list`, `forgejo_repo_create`, `forgejo_repo_archive`, `forgejo_pr_close`, `gitlab_mr_comment`) stay always on.
+**`forge_*` replaces the DUPLICATE provider-specific tools** — only `gh_*`/`gitlab_*`/`forgejo_*` tools that duplicate `forge_*`/`issue_list` are registered with `FOUR_GIT_LEGACY_TOOLS=1` (default off). Provider-only tools with no `forge_*` equivalent (`gh_bot_review`, `gh_release_info`, `gh_pr_comment`, `forgejo_repo_list`, `forgejo_repo_create`, `forgejo_repo_archive`, `gitlab_mr_comment`) stay always on.
 ### forge_workflow_dispatch — start a CI run
 `POST /repos/{repo}/actions/workflows/{file}/dispatches` with `{ref, inputs}` (Forgejo API, GitHub via
 `gh api`). Outward-facing: classified `mutating`, only registered with `--allow-write`. Forgejo token
@@ -55,7 +55,7 @@ returns `No issue backend for <host>.` as a plain string.
 `--allow-write`. Rules: one line of output, refuse on a doubtful state (dirty tree, detached HEAD,
 diverged branch, current/default/checked-out branch), never `-D`/`--force` blindly (an unmerged
 branch goes only when the forge confirms a merged PR/MR with exactly its head), new branches never
-track their start point. Network auth in `src/lib/git-auth.ts`: no credential helper, host-bound
+track their start point. Network auth in `src/lib/git-auth.ts`: the inherited credential-helper chain is off, host-bound
 token via `GIT_ASKPASS` env (never argv/URL/config, redacted), `gh auth git-credential` for
 github.com, no redirects, 120 s kill. Remote branch API for all forges: `src/lib/forge-branches.ts`.
 Commit/push never touch a protected branch (main, master, remote default, `FOUR_GIT_PROTECTED_BRANCHES`);

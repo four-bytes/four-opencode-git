@@ -55,18 +55,36 @@
   stderr is opt-in (`maxStderrBytes`, used by the ls-remote probes) and reported as
   `stderrTruncated` / "error output over N bytes — stopped". Tests: git_fetch of 2,500 new
   branches, 500 KB of stderr keeps the tail and succeeds, opt-in stderr kill.
+- PR #134 review threads (cubic): `git_fetch` takes configured remotes only and fetches with an
+  explicit refspec and an empty `--refmap`, so a custom `remote.<name>.fetch` cannot write outside
+  `refs/remotes/<remote>/`; `git_pull` fetches exactly `merge → tracking ref` the same way and
+  reports a branch that is only ahead instead of calling it diverged; fetch, pull and push never
+  recurse into submodules (the askpass would answer another host). Branch deletion on the forge
+  (`git_branch remote:true`, `forge_branch_cleanup`) keeps the head of an open PR/MR from this
+  repository, refuses when the open list or the branch listing is truncated, refreshes the default
+  branch before the containment check and requires `remote_name` to be the same repository as
+  origin (checked before anything is deleted). `forge_branch_cleanup` runs the ancestry check only
+  for undecided branches, once per head. `git_worktree remove` refuses an unfinished merge/rebase
+  and ignored files (`discard_ignored: true` to accept). `currentBranch` reads the full ref (a tag
+  of the same name no longer yields `heads/x`). Sub-second timeouts read `200ms`, not `0s`. Tests
+  clean their temp dirs; the inherited-askpass test now meets a real 401 challenge (with a control
+  that plain git does run the askpass there). Docs: `--allow-write` scope, credential-helper
+  wording, `forge_branch_cleanup` placement, AGENTS always-on list.
 
 ## 0.16.0 — git write tools, part A (#124)
 - New, mutating (only with `--allow-write`): `git_fetch` (prune, optional ref), `git_pull`
   (fast-forward only), `git_branch` (create / switch / delete, `remote: true` deletes on the forge),
-  `git_worktree` (add / list / remove), `forge_branch_cleanup` (dry run by default). One line of
-  output; they refuse a dirty tree, a detached HEAD, a diverged branch, the current, a checked-out
-  or a default branch instead of guessing. New branches never track their start point.
+  `git_worktree` (add / list / remove), `forge_branch_cleanup` (dry run by default). Actions print
+  one line, list actions a header plus one line per entry; each action refuses only the states that
+  are unsafe for it (e.g. pull a dirty tree or a diverged branch, delete the current, a checked-out
+  or a default branch; fetch only touches remote-tracking refs). New branches never track their
+  start point.
 - Branch deletion never forces blindly: a branch not merged by ancestry (squash/rebase merge) is
   deleted only when the forge reports a merged PR/MR from the same repository with exactly its
   head. Remote deletion and `forge_branch_cleanup` work on GitHub (`gh`), GitLab and Forgejo (API
   with the configured host token); protected and default branches are never touched.
-- Network auth for fetch/pull (`src/lib/git-auth.ts`): no credential helper and no prompts (no
+- Network auth for fetch/pull (`src/lib/git-auth.ts`): inherited credential helpers off (GitHub: host-scoped
+  `gh auth git-credential` only) and no prompts (no
   browser/OAuth window), redirects not followed; an https remote on exactly a configured
   Forgejo/GitLab origin gets its token via a `GIT_ASKPASS` script reading the child's environment
   (never argv, URL or `.git/config`; redacted from output); `github.com` uses

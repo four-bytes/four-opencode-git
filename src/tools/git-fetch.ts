@@ -3,7 +3,7 @@
 
 import { tool } from '@opencode-ai/plugin';
 import { describeAuth, gitAuthFor, looksLikeOption, runGitAuthed } from '../lib/git-auth';
-import { describeRefChanges, gitError, remoteRefs } from '../lib/git-write';
+import { describeRefChanges, git, gitError, remoteRefs } from '../lib/git-write';
 import { logDebugEvent } from '../lib/debug-logger';
 
 /**
@@ -23,6 +23,14 @@ export function fetchArgsError(remote: string, ref?: string): string | null {
   return null;
 }
 
+/** `+refs/heads/*:refs/remotes/<remote>/*`, one branch, or one tag (never forced). */
+function fetchRefspec(remote: string, ref?: string): string {
+  if (!ref) return `+refs/heads/*:refs/remotes/${remote}/*`;
+  if (ref.startsWith('refs/tags/')) return `${ref}:${ref}`;
+  const branch = ref.replace(/^refs\/heads\//, '');
+  return `+refs/heads/${branch}:refs/remotes/${remote}/${branch}`;
+}
+
 /** Shared by git_fetch and forge_branch_cleanup: fetch one remote with prune. */
 export async function fetchRemote(
   cwd: string,
@@ -31,9 +39,20 @@ export async function fetchRemote(
 ): Promise<{ ok: true; line: string } | { ok: false; error: string }> {
   const invalid = fetchArgsError(remote, ref);
   if (invalid) return { ok: false, error: invalid };
+  // Configured remotes only: a URL has no refs/remotes/<name>/ namespace to fetch into.
+  if (!(await git(['config', '--get', `remote.${remote}.url`], cwd)).ok) {
+    return { ok: false, error: `${remote} is not a configured remote` };
+  }
   const plan = await gitAuthFor(cwd, remote);
   const before = await remoteRefs(cwd, remote);
-  const r = await runGitAuthed(['fetch', '--prune', '--no-tags', remote, ...(ref ? [ref] : [])], cwd, plan);
+  // Explicit refspec and an empty --refmap: a custom remote.<name>.fetch can never write
+  // outside refs/remotes/<name>/ (tags: created, never overwritten). No submodule recursion:
+  // the askpass would answer a submodule on another host with this host's token.
+  const r = await runGitAuthed(
+    ['fetch', '--prune', '--no-tags', '--no-recurse-submodules', '--refmap=', remote, fetchRefspec(remote, ref)],
+    cwd,
+    plan
+  );
   if (!r.ok) return { ok: false, error: `${gitError(r)} (${describeAuth(plan)})` };
   const after = await remoteRefs(cwd, remote);
   return { ok: true, line: `fetched ${remote}${ref ? ` ${ref}` : ''}: ${describeRefChanges(before, after)} (${describeAuth(plan)})` };
@@ -41,7 +60,7 @@ export async function fetchRemote(
 
 export const gitFetchTool = tool({
   description:
-    'Fetch one remote with --prune (no tags), optionally a single ref. One line: refs new/updated/pruned. HTTPS remotes authenticate with the configured forge token for that exact host (Forgejo/GitLab) or `gh auth git-credential` (github.com), never through the credential helper — no browser prompt; ssh remotes use ssh. Changes only remote-tracking refs: `ref` is a branch or tag name, never a refspec.',
+    'Fetch one remote with --prune (no tags), optionally a single ref. One line: refs new/updated/pruned. HTTPS remotes authenticate with the configured forge token for that exact host (Forgejo/GitLab) or `gh auth git-credential` (github.com), never through the credential helper — no browser prompt; ssh remotes use ssh. Configured remotes only. Changes only refs/remotes/<remote>/ (explicit refspec, a custom remote.<name>.fetch is ignored; a tag ref creates the tag, never overwrites it); `ref` is a branch or tag name, never a refspec. No submodule recursion.',
   args: {
     remote: tool.schema.string().optional().describe('Remote name (default: origin)'),
     ref: tool.schema.string().optional().describe('Only this ref, e.g. a branch name'),

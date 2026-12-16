@@ -47,7 +47,8 @@ export const gitPushTool = tool({
     const tracking = `refs/remotes/${remote}/${branch}`;
     const old = (await git(['rev-parse', '--verify', '--quiet', tracking], cwd)).stdout;
     // --porcelain: one machine-readable status line per ref, independent of the locale.
-    const pushArgs = ['push', '--porcelain', '--no-follow-tags', '--set-upstream'];
+    // --recurse-submodules=no: the askpass would answer a submodule's host with this token.
+    const pushArgs = ['push', '--porcelain', '--no-follow-tags', '--recurse-submodules=no', '--set-upstream'];
     // Lease on the last fetched state; '' = the remote branch must not exist yet.
     if (args.force === true) pushArgs.push(`--force-with-lease=refs/heads/${branch}:${old}`);
     pushArgs.push(remote, `refs/heads/${branch}:refs/heads/${branch}`);

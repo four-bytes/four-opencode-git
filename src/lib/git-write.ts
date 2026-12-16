@@ -67,8 +67,43 @@ export async function inProgressReason(cwd: string): Promise<string | null> {
 
 /** Current branch name, null when HEAD is detached. */
 export async function currentBranch(cwd: string): Promise<string | null> {
-  const r = await git(['symbolic-ref', '--quiet', '--short', 'HEAD'], cwd);
-  return r.ok && r.stdout ? r.stdout : null;
+  // Full ref, not --short: --short says `heads/x` when a tag is also named x.
+  const r = await git(['symbolic-ref', '--quiet', 'HEAD'], cwd);
+  return r.ok && r.stdout.startsWith('refs/heads/') ? r.stdout.slice('refs/heads/'.length) : null;
+}
+
+/** `https://Host/a/b.git`, `git@host:a/b`, `ssh://git@host:22/a/b` → `host/a/b`; paths absolute. */
+export function normalizeRemoteUrl(url: string, cwd: string): string {
+  const u = url.trim();
+  const strip = (p: string) => p.replace(/\.git\/?$/, '').replace(/\/+$/, '');
+  const scp = u.match(/^[^/@\s]+@([^:/\s]+):(.+)$/);
+  if (scp) return `${scp[1]!.toLowerCase()}/${strip(scp[2]!.replace(/^\/+/, ''))}`;
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(u)) {
+    try {
+      const parsed = new URL(u);
+      return `${parsed.hostname.toLowerCase()}/${strip(parsed.pathname.replace(/^\/+/, ''))}`;
+    } catch {
+      return u;
+    }
+  }
+  return strip(resolve(cwd, u));
+}
+
+/** Configured and effective (insteadOf-expanded) URLs of a remote. */
+async function remoteUrls(cwd: string, remote: string): Promise<string[]> {
+  const raw = (await git(['config', '--get', `remote.${remote}.url`], cwd)).stdout;
+  const expanded = (await git(['remote', 'get-url', remote], cwd)).stdout;
+  return [raw, expanded].filter((u) => u !== '').map((u) => normalizeRemoteUrl(u, cwd));
+}
+
+/**
+ * The forge tools resolve the forge from `origin`; a remote_name used next to them must
+ * point to the same repository, or a fetch/prune would act on one repo and the API on another.
+ */
+export async function sameRepoAsOrigin(cwd: string, remote: string): Promise<boolean> {
+  if (remote === 'origin') return true;
+  const [mine, origin] = await Promise.all([remoteUrls(cwd, remote), remoteUrls(cwd, 'origin')]);
+  return mine.some((u) => origin.includes(u));
 }
 
 export async function refExists(cwd: string, ref: string): Promise<boolean> {

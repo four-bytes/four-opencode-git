@@ -4,8 +4,8 @@
 // git_fetch / git_pull / git_branch / git_worktree (#124) on real repositories:
 // a bare "remote" plus clones in a temp dir. No network, no forge.
 
-import { describe, expect, it } from 'bun:test';
-import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { afterAll, describe, expect, it } from 'bun:test';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fetchRemote, gitFetchTool } from '../src/tools/git-fetch';
@@ -13,6 +13,17 @@ import { remoteUrl } from '../src/lib/git-auth';
 import { gitPullTool } from '../src/tools/git-pull';
 import { gitBranchTool } from '../src/tools/git-branch';
 import { gitWorktreeTool, parseWorktrees } from '../src/tools/git-worktree';
+
+/** Temp dirs of this file, removed after the suite. */
+const tempDirs: string[] = [];
+function tempDir(prefix: string): string {
+  const d = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(d);
+  return d;
+}
+afterAll(() => {
+  for (const d of tempDirs) rmSync(d, { recursive: true, force: true });
+});
 
 const ENV = {
   ...process.env,
@@ -39,7 +50,7 @@ function commit(cwd: string, file: string, content: string, msg: string): string
 
 /** bare remote with main (1 commit), a clone `work` and a second clone `other`. */
 function setup(): { root: string; bare: string; work: string; other: string } {
-  const root = mkdtempSync(join(tmpdir(), 'git-write-'));
+  const root = tempDir('git-write-');
   const bare = join(root, 'remote.git');
   sh(root, 'init', '-q', '--bare', '-b', 'main', bare);
   const seed = join(root, 'seed');

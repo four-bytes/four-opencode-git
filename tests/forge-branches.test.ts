@@ -5,11 +5,11 @@
 // recorded API answers (fetch stub), real local commits for the sha and
 // "contained" checks. GitHub is covered in forge-branches-github.test.ts.
 
-import { afterEach, describe, expect, it } from 'bun:test';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { afterAll, afterEach, describe, expect, it } from 'bun:test';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { selectCleanup } from '../src/tools/forge-branch-cleanup';
+import { needsAncestryCheck, selectCleanup } from '../src/tools/forge-branch-cleanup';
 import { forgeBranchCleanupTool } from '../src/tools/forge-branch-cleanup';
 import { gitBranchTool } from '../src/tools/git-branch';
 
@@ -70,6 +70,13 @@ function repo(originUrl: string): Repo {
   sh(work, 'push', '-q', 'local', 'main', 'feat/contained', 'feat/squashed', 'feat/open');
   sh(work, 'fetch', '-q', 'local');
   sh(work, 'remote', 'add', 'origin', originUrl);
+  // `local` must be the same repository as origin (the forge tools refuse another one), but
+  // fetch from the bare repo: give it origin's URL with the host in capitals (same repo once
+  // normalized) and rewrite exactly that spelling to the bare path. origin stays untouched.
+  const alias = originUrl.replace(/^(https:\/\/|[^@]+@)([^/:]+)/, (_m, pre: string, host: string) => pre + host.toUpperCase());
+  sh(work, 'remote', 'set-url', 'local', alias);
+  sh(work, 'config', `url.${bare}.insteadOf`, alias);
+  roots.push(root);
   return { work, main: sh(work, 'rev-parse', 'main'), contained, squashed, open };
 }
 
@@ -93,6 +100,11 @@ function stubFetch(route: Route): Call[] {
   return calls;
 }
 
+const roots: string[] = [];
+afterAll(() => {
+  for (const d of roots) rmSync(d, { recursive: true, force: true });
+});
+
 const realFetch = globalThis.fetch;
 const realXdg = process.env.XDG_CONFIG_HOME;
 afterEach(() => {
@@ -103,6 +115,7 @@ afterEach(() => {
 
 function secrets(lines: string): void {
   const xdg = mkdtempSync(join(tmpdir(), 'forge-branches-xdg-'));
+  roots.push(xdg);
   mkdirSync(join(xdg, 'four-git'));
   writeFileSync(join(xdg, 'four-git', 'secrets.env'), lines, { mode: 0o600 });
   process.env.XDG_CONFIG_HOME = xdg;
@@ -128,6 +141,7 @@ function forgejoRoutes(r: Repo, extra: Route = () => undefined): Route {
                   { name: 'feat/contained', commit: { id: r.contained }, protected: false },
                   { name: 'feat/squashed', commit: { id: r.squashed }, protected: false },
                   { name: 'feat/open', commit: { id: r.open }, protected: false },
+                  { name: 'feat/in-review', commit: { id: r.contained }, protected: false },
                   { name: 'release/1', commit: { id: r.contained }, protected: true },
                 ]
               : [],
@@ -149,9 +163,20 @@ function forgejoRoutes(r: Repo, extra: Route = () => undefined): Route {
                   ]
                 : [],
             }
-          : method === 'DELETE' && url.startsWith(`${FJ_API}/branches/`)
-            ? { status: 204 }
-            : undefined);
+          : method === 'GET' && url.startsWith(`${FJ_API}/pulls?state=open`)
+            ? {
+                json: url.includes('page=1')
+                  ? [
+                      // An open PR of the same repo: its head stays even though it is contained.
+                      { number: 11, head: { ref: 'feat/in-review', repo: { full_name: 'acme/widgets' } }, base: { repo: { full_name: 'acme/widgets' } } },
+                      // An open PR from a fork with a same-named branch does not keep feat/squashed.
+                      { number: 12, head: { ref: 'feat/squashed', repo: { full_name: 'someone/widgets' } }, base: { repo: { full_name: 'acme/widgets' } } },
+                    ]
+                  : [],
+              }
+            : method === 'DELETE' && url.startsWith(`${FJ_API}/branches/`)
+              ? { status: 204 }
+              : undefined);
 }
 
 describe('forge_branch_cleanup on Forgejo', () => {
@@ -161,7 +186,7 @@ describe('forge_branch_cleanup on Forgejo', () => {
     const calls = stubFetch(forgejoRoutes(r));
     const out = await forgeBranchCleanupTool.execute({ remote_name: 'local' }, ctx(r.work));
     expect(out.split('\n')).toEqual([
-      'FORGE BRANCH CLEANUP — forgejo acme/widgets — DRY RUN: 2 merged of 5 branch(es); 1 unmerged and 1 protected kept, default main kept',
+      'FORGE BRANCH CLEANUP — forgejo acme/widgets — DRY RUN: 2 merged of 6 branch(es); 1 unmerged, 1 with an open PR and 1 protected kept, default main kept',
       `  feat/contained  ${r.contained.slice(0, 7)}  contained in main`,
       `  feat/squashed  ${r.squashed.slice(0, 7)}  merged #7`,
       '  (dry run — nothing deleted; dry_run=false deletes these)',
@@ -183,6 +208,39 @@ describe('forge_branch_cleanup on Forgejo', () => {
     // The fetch stub deleted nothing on the bare remote, but the local tracking refs are gone.
     expect(Bun.spawnSync(['git', 'rev-parse', '--verify', '--quiet', 'refs/remotes/local/feat/squashed'], { cwd: r.work }).exitCode).not.toBe(0);
     expect(sh(r.work, 'rev-parse', 'refs/remotes/local/feat/open')).toBe(r.open);
+  });
+
+  it('never deletes the head branch of an open PR; a truncated open list refuses deletion', async () => {
+    const r = repo(`${FJ}/acme/widgets.git`);
+    secrets(`FORGEJO_HOST_T=${FJ}\nFORGEJO_TOKEN_T=fj-token\n`);
+    const calls = stubFetch(forgejoRoutes(r));
+    const out = await forgeBranchCleanupTool.execute({ remote_name: 'local', dry_run: false }, ctx(r.work));
+    expect(out).not.toContain('feat/in-review');
+    expect(calls.some((c) => c.method === 'DELETE' && c.url.endsWith('/feat/in-review'))).toBe(false);
+
+    // Every page full (10 × 50, the Forgejo cap): the open list may be incomplete.
+    const full = Array.from({ length: 50 }, (_, i) => ({ number: 100 + i, head: { ref: `x/${i}`, repo: { full_name: 'acme/widgets' } }, base: { repo: { full_name: 'acme/widgets' } } }));
+    const capped = stubFetch(forgejoRoutes(r, (m, u) => (m === 'GET' && u.startsWith(`${FJ_API}/pulls?state=open`) ? { json: full } : undefined)));
+    expect(await forgeBranchCleanupTool.execute({ remote_name: 'local', dry_run: false }, ctx(r.work))).toBe(
+      '✗ forge_branch_cleanup: open PRs list truncated (count cap) — nothing deleted'
+    );
+    expect(capped.some((c) => c.method === 'DELETE')).toBe(false);
+    expect(await forgeBranchCleanupTool.execute({ remote_name: 'local' }, ctx(r.work))).toContain('  note: open PRs list truncated — dry run only');
+  });
+
+  it('refuses a remote_name that is not the same repository as origin', async () => {
+    const r = repo(`${FJ}/acme/widgets.git`);
+    secrets(`FORGEJO_HOST_T=${FJ}\nFORGEJO_TOKEN_T=fj-token\n`);
+    sh(r.work, 'remote', 'add', 'other', `${FJ}/acme/other.git`);
+    const calls = stubFetch(forgejoRoutes(r));
+    expect(await forgeBranchCleanupTool.execute({ remote_name: 'other', dry_run: false }, ctx(r.work))).toBe(
+      '✗ forge_branch_cleanup: remote other is not the same repository as origin (the forge is resolved from origin)'
+    );
+    expect(await gitBranchTool.execute({ action: 'delete', name: 'feat/squashed', remote: true, remote_name: 'other' }, ctx(r.work))).toBe(
+      '✗ git_branch delete: remote other is not the same repository as origin — nothing deleted'
+    );
+    expect(sh(r.work, 'rev-parse', 'feat/squashed')).toBe(r.squashed);
+    expect(calls.some((c) => c.method === 'DELETE')).toBe(false);
   });
 
   it('refuses an option-like remote_name before running git', async () => {
@@ -234,6 +292,9 @@ describe('git_branch delete on Forgejo', () => {
       `✗ git_branch delete: feat/open on forgejo is not merged (no merged PR/MR with head ${r.open.slice(0, 7)}, not in main)`
     );
     expect(await del('release/1')).toBe('✗ git_branch delete: release/1 is protected on forgejo');
+    expect(await del('feat/in-review')).toBe(
+      '✗ git_branch delete: feat/in-review is the head of an open PR/MR on forgejo — deleting it would close it'
+    );
     expect(await del('main')).toBe('✗ git_branch delete: main is a default branch — never deleted');
     expect(calls.filter((c) => c.method === 'DELETE').map((c) => c.url)).toEqual([
       `${FJ_API}/branches/feat/contained`,
@@ -270,9 +331,11 @@ function gitlabRoutes(r: Repo): Route {
                 { iid: 15, source_branch: 'feat/open', sha: r.open, source_project_id: null, target_project_id: 1 },
               ],
             }
-          : method === 'DELETE' && url.startsWith(`${GL_API}/repository/branches/`)
-            ? { status: 204 }
-            : undefined;
+          : method === 'GET' && url.startsWith(`${GL_API}/merge_requests?state=opened`)
+            ? { json: [{ iid: 20, source_branch: 'feat/open', source_project_id: 2, target_project_id: 1 }] }
+            : method === 'DELETE' && url.startsWith(`${GL_API}/repository/branches/`)
+              ? { status: 204 }
+              : undefined;
 }
 
 describe('GitLab', () => {
@@ -285,7 +348,7 @@ describe('GitLab', () => {
     expect(dry).toContain('  feat/contained');
     expect(dry).not.toContain('feat/open  ');
     expect(dry.split('\n')[0]).toBe(
-      'FORGE BRANCH CLEANUP — gitlab grp/proj — DRY RUN: 2 merged of 4 branch(es); 1 unmerged and 0 protected kept, default main kept'
+      'FORGE BRANCH CLEANUP — gitlab grp/proj — DRY RUN: 2 merged of 4 branch(es); 1 unmerged, 0 with an open MR and 0 protected kept, default main kept'
     );
 
     await forgeBranchCleanupTool.execute({ remote_name: 'local', dry_run: false }, ctx(r.work));
@@ -303,6 +366,35 @@ describe('GitLab', () => {
     expect(await gitBranchTool.execute({ action: 'delete', name: 'feat/squashed', remote: true, remote_name: 'local' }, ctx(r.work))).toBe(
       '✓ deleted feat/squashed locally (merged as !12) and on gitlab (merged as !12)'
     );
+  });
+});
+
+describe('git_branch remote delete fails closed', () => {
+  it('refreshes the default branch before the containment check (a rewound default never vouches)', async () => {
+    const r = repo(`${FJ}/acme/widgets.git`);
+    secrets(`FORGEJO_HOST_T=${FJ}\nFORGEJO_TOKEN_T=fj-token\n`);
+    const calls = stubFetch(forgejoRoutes(r));
+    sh(r.work, 'branch', '-D', 'feat/open');
+    // A stale local/main that contains feat/open; the remote's main does not.
+    sh(r.work, 'update-ref', 'refs/remotes/local/main', r.open);
+    expect(await gitBranchTool.execute({ action: 'delete', name: 'feat/open', remote: true, remote_name: 'local' }, ctx(r.work))).toBe(
+      `✗ git_branch delete: feat/open on forgejo is not merged (no merged PR/MR with head ${r.open.slice(0, 7)}, not in main)`
+    );
+    expect(sh(r.work, 'rev-parse', 'refs/remotes/local/main')).toBe(r.main);
+    expect(calls.some((c) => c.method === 'DELETE')).toBe(false);
+  });
+
+  it('a branch missing from a truncated listing is not reported as gone', async () => {
+    const r = repo(`${FJ}/acme/widgets.git`);
+    secrets(`FORGEJO_HOST_T=${FJ}\nFORGEJO_TOKEN_T=fj-token\n`);
+    // Every page full (10 × 50, the Forgejo cap): the listing hit the cap.
+    const page = Array.from({ length: 50 }, (_, i) => ({ name: `x/${i}`, commit: { id: r.main }, protected: false }));
+    stubFetch(forgejoRoutes(r, (m, u) => (m === 'GET' && u.startsWith(`${FJ_API}/branches?`) ? { json: page } : undefined)));
+    sh(r.work, 'branch', '-D', 'feat/open');
+    expect(await gitBranchTool.execute({ action: 'delete', name: 'feat/open', remote: true, remote_name: 'local' }, ctx(r.work))).toBe(
+      '✗ git_branch delete: feat/open not in the first 500 branches on forgejo (list truncated) — cannot tell whether it exists'
+    );
+    expect(sh(r.work, 'rev-parse', 'refs/remotes/local/feat/open')).toBe(r.open);
   });
 });
 
@@ -332,6 +424,23 @@ describe('selectCleanup', () => {
       ],
       kept: 1,
       protectedCount: 1,
+      openCount: 0,
     });
+  });
+
+  it('keeps open PR/MR heads and asks the ancestry check only for undecided branches', () => {
+    const branches = [
+      { name: 'main', sha: 'm', protected: false },
+      { name: 'p', sha: 'a', protected: true },
+      { name: 'merged', sha: 'b', protected: false },
+      { name: 'review', sha: 'd', protected: false },
+      { name: 'other', sha: 'e', protected: false },
+    ];
+    const heads = new Map([['merged', [{ number: 1, sha: 'b' }]]]);
+    const open = new Set(['review']);
+    expect(needsAncestryCheck(branches, 'main', heads, open).map((b) => b.name)).toEqual(['other']);
+    const sel = selectCleanup(branches, 'main', heads, () => true, (n) => `#${n}`, open);
+    expect(sel.candidates.map((c) => c.name)).toEqual(['merged', 'other']);
+    expect(sel.openCount).toBe(1);
   });
 });

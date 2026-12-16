@@ -12,10 +12,12 @@ import {
   localBranchExists,
   protectedLocalNames,
   refExists,
+  sameRepoAsOrigin,
   short,
   validBranchName,
 } from '../lib/git-write';
 import { logDebugEvent } from '../lib/debug-logger';
+import { fetchRemote } from './git-fetch';
 
 type Action = 'create' | 'switch' | 'delete';
 
@@ -83,19 +85,33 @@ async function deleteLocal(cwd: string, name: string, getApi: () => ReturnType<t
 }
 
 async function deleteRemote(cwd: string, name: string, remote: string, api: ForgeBranchApi): Promise<{ ok: boolean; text: string }> {
+  // The forge is resolved from origin; the containment check reads <remote>: same repo only.
+  if (!(await sameRepoAsOrigin(cwd, remote))) return { ok: false, text: `remote ${remote} is not the same repository as origin` };
   const def = await api.defaultBranch();
   if (!def.ok) return { ok: false, text: `cannot read the default branch: ${def.error}` };
   if (name === def.value) return { ok: false, text: `${name} is the default branch on ${api.backend}` };
   const list = await api.listBranches();
   if (!list.ok) return { ok: false, text: list.error };
   const branch = list.value.branches.find((b) => b.name === name);
+  if (!branch && list.value.truncated) {
+    // Absent from a capped listing proves nothing: keep the tracking ref, report nothing done.
+    return { ok: false, text: `${name} not in the first ${list.value.branches.length} branches on ${api.backend} (list truncated) — cannot tell whether it exists` };
+  }
   if (!branch) {
     await git(['update-ref', '-d', `refs/remotes/${remote}/${name}`], cwd);
     return { ok: true, text: `on ${api.backend} (already gone)` };
   }
   if (branch.protected) return { ok: false, text: `${name} is protected on ${api.backend}` };
+  const open = await api.openHeads();
+  if (!open.ok) return { ok: false, text: `cannot list open PRs/MRs: ${open.error}` };
+  if (open.value.names.has(name)) return { ok: false, text: `${name} is the head of an open PR/MR on ${api.backend} — deleting it would close it` };
+  if (open.value.truncated) return { ok: false, text: `open PR/MR list on ${api.backend} is truncated — cannot rule out an open PR/MR on ${name}` };
 
   const pr = await mergedPrFor(api, name, branch.sha);
+  // The containment check needs the forge's current default tip, not a stale tracking ref
+  // (a rewound default branch would otherwise vouch for an unmerged branch).
+  const refreshed = pr === null ? await fetchRemote(cwd, remote, def.value) : { ok: true as const };
+  if (!refreshed.ok) return { ok: false, text: `cannot refresh ${remote}/${def.value}: ${refreshed.error}` };
   const contained =
     pr === null &&
     (await refExists(cwd, branch.sha)) &&
@@ -113,6 +129,10 @@ async function deleteRemote(cwd: string, name: string, remote: string, api: Forg
 export async function removeBranch(cwd: string, name: string, remoteToo: boolean, remote: string): Promise<string> {
   const guarded = await protectedLocalNames(cwd, remote);
   if (guarded.has(name)) return `✗ git_branch delete: ${name} is a default branch — never deleted`;
+  // Before anything is deleted: a remote delete against another repository is refused whole.
+  if (remoteToo && !(await sameRepoAsOrigin(cwd, remote))) {
+    return `✗ git_branch delete: remote ${remote} is not the same repository as origin — nothing deleted`;
+  }
   if ((await currentBranch(cwd)) === name) return `✗ git_branch delete: ${name} is checked out — switch away first`;
   const wt = await git(['worktree', 'list', '--porcelain'], cwd);
   if (wt.ok && wt.stdout.split('\n').includes(`branch refs/heads/${name}`)) {
