@@ -112,7 +112,7 @@ export async function getGhPrComments(
 
 export const ghPrCommentsTool = tool({
   description:
-    "Read a GitHub PR's conversation, review verdicts and inline review comments — one line each, time-ordered — and report open human threads (unresolved inline conversations or changes requested by someone other than the author). An open human thread blocks merge; bot findings never do. A reply does not resolve a thread — it is resolved in the GitHub UI.",
+    "Read a GitHub PR's conversation, review verdicts and inline review comments — time-ordered, each with its full text (never truncated) — and report open human threads (unresolved inline conversations or changes requested by someone other than the author). An open human thread blocks merge; bot findings never do. A reply does not resolve a thread — it is resolved in the GitHub UI.",
 
   args: {
     pr: tool.schema.number().describe('PR number'),

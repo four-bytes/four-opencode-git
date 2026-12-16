@@ -15,8 +15,8 @@ import { logDebugEvent } from '../lib/debug-logger';
 // ────────────────────────────────────────────────────────────────
 
 /**
- * One line per comment, newest `limit` in chronological order:
- * `  2026-06-10 alice: first line… (+3 lines)`. Pure — exported for testing.
+ * Newest `limit` comments in chronological order, each as `  2026-06-10 alice:`
+ * followed by its full body indented below (#128: never truncated). Pure — exported for testing.
  */
 export function formatForgejoIssueComments(raw: unknown, issue: number, limit: number): string {
   const all = Array.isArray(raw) ? raw : [];

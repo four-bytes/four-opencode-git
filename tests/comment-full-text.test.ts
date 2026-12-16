@@ -120,3 +120,49 @@ describe('Forgejo', () => {
     expectFull(formatForgejoIssueComments([{ user: { login: 'linus' }, created_at: '2026-12-14T00:00:00Z', body: LONG }], 5, 10), '    ');
   });
 });
+
+describe('GitHub count caps are marked, never silent (#128)', () => {
+  const node = (i: number, comments: number, total: number) => ({
+    id: `PRRT_${i}`,
+    isResolved: false,
+    isOutdated: false,
+    isCollapsed: false,
+    path: 'a.ts',
+    line: i,
+    comments: {
+      totalCount: total,
+      nodes: Array.from({ length: comments }, (_, k) => ({
+        id: `n${i}_${k}`,
+        databaseId: i * 1000 + k,
+        author: { login: 'linus' },
+        body: `c${k}`,
+        createdAt: '2026-12-14T00:00:00Z',
+      })),
+    },
+  });
+
+  it('forge_pr_threads marks a thread list above 100 and a thread above 100 comments', () => {
+    const threads = mapGhThreads([node(1, 100, 130), node(2, 1, 1)]);
+    const out = formatGhThreads(7, threads, 0, 140);
+    expect(out.split('\n')[0]).toBe('GH PR #7 — 2 review thread(s) (thread list truncated: first 2 of 140 read)');
+    expect(out).toContain('    [comments truncated: first 100 of 130 read]');
+    expect(out.match(/comments truncated/g)).toHaveLength(1);
+  });
+
+  it('prints no marker when nothing was cut', () => {
+    const out = formatGhThreads(7, mapGhThreads([node(1, 2, 2)]), 0, 1);
+    expect(out).not.toContain('truncated');
+  });
+
+  it('forge_pr_comments / status line marks a capped thread read', () => {
+    const capped = summarizeGhReviews([], [node(1, 100, 101)], 'robby');
+    expect(capped.truncated).toBe(true);
+    expect(formatGhPrComments(7, [], capped, 20)).toContain(
+      'review threads truncated (first 100 threads / 100 comments per thread read)'
+    );
+    expect(summarizeGhReviews([], [node(1, 1, 1)], 'robby', 150).truncated).toBe(true);
+    const full = summarizeGhReviews([], [node(1, 1, 1)], 'robby', 1);
+    expect(full.truncated).toBe(false);
+    expect(formatGhPrComments(7, [], full, 20)).not.toContain('truncated');
+  });
+});

@@ -136,6 +136,7 @@ describe('forge_pr_threads', () => {
         { id: '101', author: 'bob', createdAt: '', body: 'Fix this' },
         { id: '102', author: 'erin', createdAt: '', body: 'On it' },
       ],
+      commentTotal: 2,
       replyTargetId: '101',
       commentIds: ['101', '102'],
     });

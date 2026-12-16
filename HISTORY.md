@@ -11,6 +11,10 @@
   `forgejo_issue_comments`: each comment as a header line plus its full body indented below; no
   first-line summary, no `(+N lines)`. New `src/lib/comment-text.ts` (`formatCommentBlock`);
   `summarizeBody` and the GitHub `firstLine` copy removed.
+- GitHub count caps are marked: both thread queries read `totalCount` of the threads and of each
+  thread's comments. `forge_pr_threads` prints `(thread list truncated: first N of M read)` and
+  `[comments truncated: first 100 of M read]`; the review line of `forge_pr_comments`,
+  `gh_pr_comments` and the status/merge output appends `review threads truncated …`.
 - Tests: `tests/comment-full-text.test.ts` (2000-char, 20-line comment and full replies on
   GitHub, GitLab and Forgejo); tests that expected the cut updated.
 - README/AGENTS: the rule documented.

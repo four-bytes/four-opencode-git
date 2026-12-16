@@ -86,7 +86,7 @@ redirects). System notes are dropped; the discussion id is the thread handle.
 - `forgejo_issue_view` — issue detail, full body, comment count
 - `forgejo_issue_create` — create issue with labels in one call; unknown label → nothing created
 - `forgejo_issue_comment` — comment on issue/PR (API body argument, no shell)
-- `forgejo_issue_comments` — comments one line each, newest N
+- `forgejo_issue_comments` — comments with full text, newest N
 - `forgejo_issue_close` — close issue with optional API-posted comment + linked-PR (zombie) check
 - `forgejo_pr_create` — open PR (head = current branch, base = default branch)
 - `forgejo_pr_status` — PR state + mergeability + open human threads; resolves `closed` + not-merged into `merged_via git-squash` via git
