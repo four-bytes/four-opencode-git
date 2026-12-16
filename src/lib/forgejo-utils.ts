@@ -34,6 +34,8 @@ export interface ForgejoApiInit {
   body?: object;
   /** Abort the request after this many ms (no limit when unset). */
   timeoutMs?: number;
+  /** Abort the request with the caller. */
+  signal?: AbortSignal;
 }
 
 /** One configured host: `FORGEJO_HOST[_<LABEL>]` + `FORGEJO_TOKEN[_<LABEL>]`. */
@@ -225,7 +227,10 @@ export async function forgejoApi(
       // Never follow a redirect: the token must reach only the configured host.
       redirect: 'manual',
     };
-    if (init?.timeoutMs !== undefined) opts.signal = AbortSignal.timeout(init.timeoutMs);
+    const signals = [init?.signal, init?.timeoutMs !== undefined ? AbortSignal.timeout(init.timeoutMs) : undefined].filter(
+      (s): s is AbortSignal => s !== undefined
+    );
+    if (signals.length > 0) opts.signal = signals.length === 1 ? signals[0] : AbortSignal.any(signals);
     if (init?.body !== undefined) {
       headers['Content-Type'] = 'application/json';
       opts.body = JSON.stringify(init.body);

@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it } from 'bun:test';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { DEFAULT_BRANCH_TIMEOUTS, protectedBranchesFor } from '../src/lib/default-branch';
+import { DEFAULT_BRANCH_TIMEOUTS, forgeDefault, protectedBranchesFor } from '../src/lib/default-branch';
 import { gitCommitTool } from '../src/tools/git-commit';
 import { gitPushTool } from '../src/tools/git-push';
 import { gitPostMergeCleanupTool } from '../src/tools/git-post-merge-cleanup';
@@ -187,5 +187,112 @@ describe('push rejection reasons without git prose', () => {
     expect(await gitPushTool.execute({}, ctx(work))).toBe(
       '✗ git_push feat/x: [remote rejected] (pre-receive hook declined) (no credentials)'
     );
+  });
+});
+
+describe('ls-remote: only a remote without any refs counts as empty', () => {
+  /** A local repo on branch trunk (no upstream) and a bare remote prepared by `prepare`. */
+  function remoteCase(prepare: (bare: string, work: string) => void): { work: string; bare: string } {
+    const root = mkdtempSync(join(tmpdir(), 'git-lsremote-'));
+    const work = join(root, 'work');
+    sh(root, 'init', '-q', '-b', 'trunk', work);
+    sh(work, 'config', 'user.name', 't');
+    sh(work, 'config', 'user.email', 't@example.test');
+    commit(work, 'a.txt', 'init');
+    const bare = join(root, 'remote.git');
+    sh(root, 'init', '-q', '--bare', '-b', 'trunk', bare);
+    prepare(bare, work);
+    return { work, bare };
+  }
+
+  it('truly empty remote: allowed, no default yet', async () => {
+    const { work, bare } = remoteCase(() => {});
+    expect(await protectedBranchesFor(work, bare)).toMatchObject({ ok: true, defaultName: null, source: `${bare} is empty` });
+  });
+
+  it('refs but an unborn HEAD (HEAD → trunk, only feat/x exists): refused, trunk not pushed', async () => {
+    const { work, bare } = remoteCase((b, w) => sh(w, 'push', '-q', b, 'trunk:feat/x'));
+    expect(sh(bare, 'symbolic-ref', 'HEAD')).toBe('refs/heads/trunk');
+    expect(await protectedBranchesFor(work, bare)).toEqual({
+      ok: false,
+      error: `cannot determine the default branch of ${bare} (it has refs but no readable HEAD (unborn or hidden), no cached ${bare}/HEAD) — refusing`,
+    });
+    expect(await gitPushTool.execute({ remote: bare }, ctx(work))).toStartWith('✗ git_push trunk: cannot determine the default branch');
+    expect(Bun.spawnSync(['git', 'rev-parse', '--verify', '--quiet', 'refs/heads/trunk'], { cwd: bare }).exitCode).not.toBe(0);
+  });
+
+  it('detached HEAD on the remote: refused', async () => {
+    const { work, bare } = remoteCase((b, w) => {
+      sh(w, 'push', '-q', b, 'trunk:main');
+      sh(b, 'update-ref', '--no-deref', 'HEAD', sh(b, 'rev-parse', 'refs/heads/main'));
+    });
+    expect(await protectedBranchesFor(work, bare)).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('(its HEAD is detached, no cached'),
+    });
+  });
+
+  it('normal remote: the symref names the default', async () => {
+    const { work, bare } = remoteCase((b, w) => sh(w, 'push', '-q', b, 'trunk'));
+    expect(await protectedBranchesFor(work, bare)).toMatchObject({ ok: true, defaultName: 'trunk' });
+  });
+});
+
+describe('the forge lookup stops everything when its deadline passes', () => {
+  it('no gh child survives the deadline (GitHub origin, gh hangs)', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gh-deadline-'));
+    const bin = join(dir, 'bin');
+    mkdirSync(bin);
+    const pidfile = join(dir, 'gh.pid');
+    writeFileSync(join(bin, 'gh'), `#!/bin/sh\necho $$ >> ${pidfile}\nexec sleep 30\n`, { mode: 0o755 });
+    const repo = join(dir, 'repo');
+    sh(dir, 'init', '-q', repo);
+    sh(repo, 'remote', 'add', 'origin', 'https://github.com/acme/widgets.git');
+    const lib = resolve(import.meta.dir, '../src/lib/default-branch');
+    const script = join(dir, 'run.ts');
+    writeFileSync(
+      script,
+      `import { DEFAULT_BRANCH_TIMEOUTS, forgeDefault } from ${JSON.stringify(lib)};\n` +
+        `DEFAULT_BRANCH_TIMEOUTS.forgeMs = 300;\n` +
+        `const t = Date.now();\n` +
+        `const r = await forgeDefault(process.cwd());\n` +
+        `const ms = Date.now() - t;\n` +
+        `await Bun.sleep(300);\n` +
+        `const pids = (await Bun.file(${JSON.stringify(pidfile)}).text()).trim().split('\\n').map(Number);\n` +
+        `const alive = pids.filter((p) => { try { process.kill(p, 0); return true; } catch { return false; } });\n` +
+        `console.log(JSON.stringify({ r, fast: ms < 2000, started: pids.length, alive: alive.length }));\n`
+    );
+    const started = Date.now();
+    // Bun resolves executables from the PATH it started with: run in a child with the fake gh first.
+    const out = Bun.spawnSync(['bun', script], { cwd: repo, env: { ...process.env, PATH: `${bin}:${process.env.PATH}` }, stdout: 'pipe', stderr: 'pipe' });
+    expect(JSON.parse(out.stdout.toString().trim())).toEqual({ r: null, fast: true, started: 1, alive: 0 });
+    // A surviving gh child would keep that process alive for its 30 s sleep.
+    expect(Date.now() - started).toBeLessThan(10000);
+  }, 40000);
+
+  it('self-hosted detection probes are aborted at the deadline', async () => {
+    const repo = mkdtempSync(join(tmpdir(), 'probe-deadline-'));
+    sh(repo, 'init', '-q');
+    sh(repo, 'remote', 'add', 'origin', 'https://unknown-forge.example.test/acme/widgets.git');
+    const aborted: string[] = [];
+    globalThis.fetch = ((url: string, init?: RequestInit) =>
+      new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => {
+          aborted.push(String(url));
+          reject(new Error('aborted'));
+        });
+      })) as unknown as typeof fetch;
+    process.env.FOUR_GIT_AUTO_DETECT_SELF_HOSTED = '1';
+    DEFAULT_BRANCH_TIMEOUTS.forgeMs = 200;
+    try {
+      const started = Date.now();
+      expect(await forgeDefault(repo)).toBeNull();
+      expect(Date.now() - started).toBeLessThan(1000);
+      await Bun.sleep(50);
+      // The probe was cut at the deadline (well before its own 3 s), and no second probe started.
+      expect(aborted).toEqual(['https://unknown-forge.example.test/api/v1/version']);
+    } finally {
+      delete process.env.FOUR_GIT_AUTO_DETECT_SELF_HOSTED;
+    }
   });
 });

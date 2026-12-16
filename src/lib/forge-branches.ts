@@ -33,8 +33,8 @@ export interface ForgeBranchApi {
   repo: string;
   /** `!N` on GitLab, `#N` elsewhere. */
   prRef(n: number): string;
-  /** `timeoutMs` bounds the call (default: the API's own behaviour). */
-  defaultBranch(timeoutMs?: number): Promise<Result<string>>;
+  /** `timeoutMs` bounds the call, `signal` aborts it (default: the API's own behaviour). */
+  defaultBranch(timeoutMs?: number, signal?: AbortSignal): Promise<Result<string>>;
   listBranches(): Promise<Result<{ branches: RemoteBranch[]; truncated: boolean }>>;
   /** Branch name → merged PRs/MRs from the same repository with that head. */
   mergedHeads(): Promise<Result<{ heads: Map<string, MergedHead[]>; truncated: boolean }>>;
@@ -62,9 +62,9 @@ function githubApi(repo: string, cwd: string): ForgeBranchApi {
     backend: 'github',
     repo,
     prRef: (n) => `#${n}`,
-    async defaultBranch(timeoutMs) {
+    async defaultBranch(timeoutMs, signal) {
       try {
-        const name = (await runGh(['api', `repos/${repo}`, '--jq', '.default_branch'], cwd, timeoutMs)).trim();
+        const name = (await runGh(['api', `repos/${repo}`, '--jq', '.default_branch'], cwd, timeoutMs, signal)).trim();
         return name ? ok(name) : fail('GitHub returned no default branch');
       } catch (err) {
         return fail(msg(err));
@@ -129,8 +129,8 @@ function forgejoBranchApi(repo: string, cwd: string): Result<ForgeBranchApi> {
     backend: 'forgejo',
     repo,
     prRef: (n) => `#${n}`,
-    async defaultBranch(timeoutMs) {
-      const r = await forgejoApi(`/repos/${repo}`, config, { timeoutMs });
+    async defaultBranch(timeoutMs, signal) {
+      const r = await forgejoApi(`/repos/${repo}`, config, { timeoutMs, signal });
       if (!r.ok) return fail(r.error ?? `HTTP ${r.status}`);
       const name = (r.data as any)?.default_branch;
       return typeof name === 'string' && name ? ok(name) : fail('Forgejo returned no default branch');
@@ -191,8 +191,8 @@ function gitlabBranchApi(project: string, cwd: string): Result<ForgeBranchApi> {
     backend: 'gitlab',
     repo: project,
     prRef: (n) => `!${n}`,
-    async defaultBranch(timeoutMs) {
-      const r = await gitlabApi(`projects/${id}`, config, { timeoutMs });
+    async defaultBranch(timeoutMs, signal) {
+      const r = await gitlabApi(`projects/${id}`, config, { timeoutMs, signal });
       if (!r.ok) return fail(r.error ?? `HTTP ${r.status}`);
       const name = r.data?.default_branch;
       return typeof name === 'string' && name ? ok(name) : fail('GitLab returned no default branch');

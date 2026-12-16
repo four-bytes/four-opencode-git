@@ -39,42 +39,63 @@ function baseNames(): Set<string> {
   return names;
 }
 
+/** What `git ls-remote --symref <remote>` says about the remote's default branch. */
+type LsRemoteAnswer =
+  | { state: 'default'; name: string }
+  | { state: 'empty' }
+  | { state: 'unknown'; why: string }
+  | { state: 'unreachable' };
+
 /**
- * `ref: refs/heads/trunk\tHEAD` from `git ls-remote --symref <remote> HEAD`. Null when
- * the remote answered without a HEAD (empty repository), undefined when it could not be asked.
+ * Lists every ref, not just HEAD: only a remote with no refs at all is empty. A
+ * `ref: refs/heads/<x>\tHEAD` line (also for an unborn HEAD, when git reports it) is
+ * the default; refs without it (unborn or hidden HEAD) or a detached `<sha>\tHEAD`
+ * leave the default unknown.
  */
-async function lsRemoteDefault(cwd: string, remote: string): Promise<string | null | undefined> {
+async function lsRemoteDefault(cwd: string, remote: string): Promise<LsRemoteAnswer> {
   const plan = await gitAuthFor(cwd, remote);
-  const r = await runGitAuthed(['ls-remote', '--symref', remote, 'HEAD'], cwd, plan, DEFAULT_BRANCH_TIMEOUTS.lsRemoteMs);
-  if (!r.ok) return undefined;
-  return r.stdout.match(/^ref: refs\/heads\/(\S+)\tHEAD$/m)?.[1] ?? null;
+  const r = await runGitAuthed(['ls-remote', '--symref', remote], cwd, plan, DEFAULT_BRANCH_TIMEOUTS.lsRemoteMs);
+  if (!r.ok) return { state: 'unreachable' };
+  const symref = r.stdout.match(/^ref: refs\/heads\/(\S+)\tHEAD$/m)?.[1];
+  if (symref) return { state: 'default', name: symref };
+  const lines = r.stdout.split('\n').filter((l) => l.trim() !== '');
+  if (lines.length === 0) return { state: 'empty' };
+  if (lines.some((l) => /\tHEAD$/.test(l))) return { state: 'unknown', why: 'its HEAD is detached' };
+  return { state: 'unknown', why: 'it has refs but no readable HEAD (unborn or hidden)' };
 }
 
 /**
  * Default branch from the forge API, for `origin` only (the forge is resolved from origin).
- * Bounded twice: the API call itself (abort / kill) and a race around the whole lookup, so
- * nothing on the way (forge detection included) can hang; null on timeout.
+ * One deadline: when it passes, the lookup returns null and an AbortSignal stops every
+ * step still running (forge detection probes, `gh` children, the API request). Exported for tests.
  */
-async function forgeDefault(cwd: string): Promise<string | null> {
+export async function forgeDefault(cwd: string): Promise<string | null> {
   const ms = DEFAULT_BRANCH_TIMEOUTS.forgeMs;
+  const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<null>((resolve) => {
-    timer = setTimeout(() => resolve(null), ms + 250);
+    timer = setTimeout(() => {
+      // Stops what is still running (gh child, probes, API request), not just the wait.
+      controller.abort();
+      resolve(null);
+    }, ms);
   });
   try {
-    return await Promise.race([forgeDefaultUnbounded(cwd, ms), timeout]);
+    return await Promise.race([forgeDefaultUnbounded(cwd, ms, controller.signal), timeout]);
   } finally {
     clearTimeout(timer);
+    controller.abort();
   }
 }
 
-async function forgeDefaultUnbounded(cwd: string, ms: number): Promise<string | null> {
+async function forgeDefaultUnbounded(cwd: string, ms: number, signal: AbortSignal): Promise<string | null> {
   try {
-    const resolved = await resolveForgeContext(cwd, {});
+    const resolved = await resolveForgeContext(cwd, { signal });
+    if (signal.aborted) return null;
     if (!resolved.ok) return null;
     const api = forgeBranchApi(resolved.ctx.backend, resolved.ctx.repo!, cwd);
     if (!api.ok) return null;
-    const def = await api.value.defaultBranch(ms);
+    const def = await api.value.defaultBranch(ms, signal);
     return def.ok && def.value ? def.value : null;
   } catch {
     return null;
@@ -102,17 +123,19 @@ export async function protectedBranchesFor(cwd: string, remote: string): Promise
 
   // Live first: the forge for a forge-hosted origin, ls-remote otherwise (and as second try).
   const fromForge = remote === 'origin' ? await forgeDefault(cwd) : null;
-  const live = fromForge ?? (await lsRemoteDefault(cwd, remote));
+  const ls = fromForge ? null : await lsRemoteDefault(cwd, remote);
+  const live = fromForge ?? (ls?.state === 'default' ? ls.name : null);
   if (live) {
     names.add(live);
     return { ok: true, names, defaultName: live, source: `${remote} default ${live}` };
   }
   if (cached) return { ok: true, names, defaultName: cached, source: `${remote} default ${cached} (cached)` };
-  // Reachable but without a HEAD: an empty repository has no default branch to protect yet.
-  if (live === null) return { ok: true, names, defaultName: null, source: `${remote} is empty` };
+  // No refs at all: an empty repository has no default branch to protect yet (first push).
+  if (ls?.state === 'empty') return { ok: true, names, defaultName: null, source: `${remote} is empty` };
+  const why = ls?.state === 'unknown' ? ls.why : 'remote unreachable';
   return {
     ok: false,
-    error: `cannot determine the default branch of ${remote} (remote unreachable, no cached ${remote}/HEAD) — refusing`,
+    error: `cannot determine the default branch of ${remote} (${why}, no cached ${remote}/HEAD) — refusing`,
   };
 }
 

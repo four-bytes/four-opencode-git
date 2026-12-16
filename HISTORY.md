@@ -36,6 +36,13 @@
   switches to and fast-forwards the live default, the same one it protects. Tests: hanging forge
   (aborted and signal-ignoring), hung `gh`, relative path, stale `origin/HEAD` in cleanup, hook
   rejection.
+- Third review round: `ls-remote --symref` lists all refs; only a remote with no refs at all is
+  empty (first push allowed). Refs without a readable HEAD (unborn or hidden) or a detached HEAD
+  leave the default unknown → refused unless the forge or the cache answers. The forge lookup's
+  deadline now aborts what is still running: an AbortSignal goes through `resolveForgeContext`,
+  the self-hosted probes (an aborted probe is not cached), `resolveRepo`/`runGh` (kills `gh`) and
+  the API request. Tests: empty, unborn, detached and normal remotes; no `gh` child survives the
+  deadline; probes aborted at the deadline.
 
 ## 0.16.0 — git write tools, part A (#124)
 - New, mutating (only with `--allow-write`): `git_fetch` (prune, optional ref), `git_pull`

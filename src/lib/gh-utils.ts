@@ -25,7 +25,8 @@ export interface GhExecResult {
  * Throws on non-zero exit with descriptive error messages.
  * Handles gh-not-installed, not-authenticated, and 404 errors gracefully.
  */
-export async function runGh(args: string[], cwd: string, timeout = 30000): Promise<string> {
+export async function runGh(args: string[], cwd: string, timeout = 30000, signal?: AbortSignal): Promise<string> {
+  if (signal?.aborted) throw new Error('gh aborted');
   let proc;
   try {
     proc = Bun.spawn(['gh', ...args], {
@@ -44,16 +45,24 @@ export async function runGh(args: string[], cwd: string, timeout = 30000): Promi
   }
 
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const timedOut = new Promise<null>((resolve) => {
+  let onAbort: (() => void) | undefined;
+  const stopped = new Promise<'timeout' | 'aborted'>((resolve) => {
     timer = setTimeout(() => {
       proc.kill();
-      resolve(null);
+      resolve('timeout');
     }, timeout);
+    onAbort = () => {
+      proc.kill();
+      resolve('aborted');
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
   });
   // Race, not await: a hung gh (offline, blackholed host) must not hold the caller.
-  const exited = await Promise.race([proc.exited, timedOut]);
+  const exited = await Promise.race([proc.exited, stopped]);
   clearTimeout(timer);
-  if (exited === null) throw new Error(`gh timed out after ${Math.round(timeout / 1000)}s`);
+  if (onAbort) signal?.removeEventListener('abort', onAbort);
+  if (exited === 'timeout') throw new Error(`gh timed out after ${Math.round(timeout / 1000)}s`);
+  if (exited === 'aborted') throw new Error('gh aborted');
   const exitCode = exited;
   const stderr = await new Response(proc.stderr).text();
 
@@ -92,7 +101,7 @@ export async function runGh(args: string[], cwd: string, timeout = 30000): Promi
  * @param cwd  - Working directory
  * @returns The repo name in owner/repo format
  */
-export async function resolveRepo(repo: string | undefined, cwd: string): Promise<string> {
+export async function resolveRepo(repo: string | undefined, cwd: string, signal?: AbortSignal): Promise<string> {
   if (repo) {
     // Validate format: must be owner/repo
     if (!/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(repo)) {
@@ -106,7 +115,9 @@ export async function resolveRepo(repo: string | undefined, cwd: string): Promis
   try {
     const raw = await runGh(
       ['repo', 'view', '--json', 'nameWithOwner', '--jq', '.nameWithOwner'],
-      cwd
+      cwd,
+      undefined,
+      signal
     );
     if (!raw.trim()) {
       throw new Error('Empty response from gh repo view');
