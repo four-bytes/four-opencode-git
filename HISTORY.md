@@ -14,6 +14,9 @@
   approvals (`GET …/approvals`, "unknown" when unavailable).
 - Token and host from the existing GitLab config (#82, #84); every call goes through `gitlabApi`
   (host-bound token, redirects not followed, #15).
+- Errors are never read as empty results: a 200 without a discussion list, a reply without a note id
+  and a resolve response without the discussion fail; blank thread id or body is rejected before the
+  request (parity with the GitHub path, #85/#114).
 - Tests: `tests/gitlab-mr-discussions.test.ts` on recorded fixtures (inline thread, general note,
   system note, resolved thread, bot thread) plus stubbed-fetch tool paths; two tests that asserted
   "GitLab not supported" now cover the new routing.

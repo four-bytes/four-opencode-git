@@ -14,7 +14,7 @@ export const forgePrResolveThreadTool = tool({
   args: {
     threadId: tool.schema
       .string()
-      .describe('Review thread id, as printed by forge_pr_threads (e.g. PRRT_kwDO… on GitHub, the discussion id on GitLab)'),
+      .describe('Review thread id, as printed by forge_pr_threads: PRRT_kwDO… on GitHub, the discussion id on GitLab (then pr is required)'),
     pr: tool.schema
       .number()
       .optional()

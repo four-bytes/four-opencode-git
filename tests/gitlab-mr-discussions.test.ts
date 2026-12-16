@@ -315,6 +315,82 @@ describe('GitLab tool paths', () => {
     expect(out).toContain('  Approvals: approved by lead');
   });
 
+  it('forge_pr_threads lists resolved threads with include_resolved', async () => {
+    const { ctx } = setup();
+    stubFetch(() => ALL_DISCUSSIONS);
+    const out = await forgePrThreadsTool.execute({ pr: 5, include_resolved: true }, ctx);
+    expect(out.split('\n')[0]).toBe('GITLAB MR !5 — 3 review thread(s)');
+    expect(out).toContain(`${INLINE_RESOLVED.id} [resolved] README.md:7`);
+  });
+
+  it('flags a discussion list cut at 10 pages', async () => {
+    const { ctx } = setup();
+    const fullPage = Array.from({ length: 100 }, (_, i) => ({ ...GENERAL_NOTE, id: `g${i}` }));
+    const calls = stubFetch(() => fullPage);
+    const out = await forgePrCommentsTool.execute({ pr: 5, limit: 1 }, ctx);
+    expect(calls).toHaveLength(10);
+    expect(out).toStartWith('GITLAB MR !5 — last 1 of 1000 comment(s) (discussion list truncated)');
+  });
+
+  it('treats a 200 without a discussion list as an error, not as no comments', async () => {
+    const { ctx } = setup();
+    globalThis.fetch = (async () =>
+      new Response('<html>Sign in</html>', { status: 200, headers: { 'content-type': 'text/html' } })) as unknown as typeof fetch;
+    const comments = await forgePrCommentsTool.execute({ pr: 5 }, ctx);
+    expect(comments).toStartWith('Failed to read discussions of MR !5: GitLab returned no discussion list');
+    const threads = await forgePrThreadsTool.execute({ pr: 5 }, ctx);
+    expect(threads).toContain('GitLab returned no discussion list');
+    expect(threads).not.toContain('review thread(s)');
+  });
+
+  it('reports HTTP 401 and 404 from GitLab', async () => {
+    const { ctx } = setup();
+    globalThis.fetch = (async () =>
+      Response.json({ message: '401 Unauthorized' }, { status: 401 })) as unknown as typeof fetch;
+    expect(await forgePrThreadsTool.execute({ pr: 5 }, ctx)).toBe(
+      'Failed to read discussions of MR !5: 401 Unauthorized'
+    );
+    globalThis.fetch = (async () =>
+      Response.json({ message: '404 Not found' }, { status: 404 })) as unknown as typeof fetch;
+    expect(await forgePrCommentsTool.execute({ pr: 5 }, ctx)).toBe(
+      'Failed to read discussions of MR !5: 404 Not found'
+    );
+    expect(await forgePrResolveThreadTool.execute({ threadId: INLINE_OPEN.id, pr: 5 }, ctx)).toBe(
+      'Error resolving review thread: 404 Not found'
+    );
+  });
+
+  it('rejects a blank thread id or body before any request', async () => {
+    const { ctx } = setup();
+    const calls = stubFetch(() => ({ id: 1 }));
+    expect(await forgePrResolveThreadTool.execute({ threadId: '  ', pr: 5 }, ctx)).toBe(
+      'Error resolving review thread: threadId is required'
+    );
+    expect(await forgePrReplyThreadTool.execute({ pr: 5, commentId: ' ', body: 'x' }, ctx)).toBe(
+      'Error replying to review thread: commentId (the discussion id) is required'
+    );
+    expect(await forgePrReplyThreadTool.execute({ pr: 5, commentId: INLINE_OPEN.id, body: ' ' }, ctx)).toBe(
+      'Error replying to review thread: body is required'
+    );
+    expect(calls).toHaveLength(0);
+  });
+
+  it('does not report a reply as posted without a note id', async () => {
+    const { ctx } = setup();
+    stubFetch(() => ({}));
+    const out = await forgePrReplyThreadTool.execute({ pr: 5, commentId: INLINE_OPEN.id, body: 'x' }, ctx);
+    expect(out).toBe('Error replying to review thread: GitLab did not return the created note id');
+  });
+
+  it('does not guess the resolved state when GitLab returns no discussion', async () => {
+    const { ctx } = setup();
+    stubFetch(() => ({}));
+    const out = await forgePrResolveThreadTool.execute({ threadId: INLINE_OPEN.id, pr: 5 }, ctx);
+    expect(out).toBe(
+      'Error resolving review thread: GitLab did not return the discussion, so its resolved state is unknown'
+    );
+  });
+
   it('never sends the token to another host after a redirect', async () => {
     const { ctx } = setup();
     globalThis.fetch = (async () =>

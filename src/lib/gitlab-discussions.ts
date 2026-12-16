@@ -195,7 +195,12 @@ export async function fetchGitlabDiscussions(
       config
     );
     if (!result.ok) return { ok: false, error: result.error ?? `HTTP ${result.status}` };
-    const batch = Array.isArray(result.data) ? result.data : [];
+    // A 200 with a non-array body (login page, wrong API subpath, unparseable JSON) is an error,
+    // never "no discussions".
+    if (!Array.isArray(result.data)) {
+      return { ok: false, error: `GitLab returned no discussion list (page ${page}) — check GITLAB_HOST` };
+    }
+    const batch: any[] = result.data;
     discussions.push(...batch);
     if (batch.length < 100) return { ok: true, discussions, truncated: false };
   }
@@ -209,12 +214,16 @@ export async function resolveGitlabThread(
   discussionId: string,
   config: GitLabConfig
 ): Promise<{ ok: true; isResolved: boolean } | { ok: false; error: string }> {
+  if (!discussionId.trim()) return { ok: false, error: 'threadId is required' };
   const result = await gitlabApi(
     `projects/${gitlabProjectPath(project)}/merge_requests/${iid}/discussions/${encodeURIComponent(discussionId)}?resolved=true`,
     config,
     { method: 'PUT' }
   );
   if (!result.ok) return { ok: false, error: result.error ?? `HTTP ${result.status}` };
+  if (!Array.isArray(result.data?.notes)) {
+    return { ok: false, error: 'GitLab did not return the discussion, so its resolved state is unknown' };
+  }
   const threads = mapGitlabThreads([result.data]);
   return { ok: true, isResolved: threads[0]?.isResolved === true };
 }
@@ -227,13 +236,16 @@ export async function replyGitlabThread(
   body: string,
   config: GitLabConfig
 ): Promise<{ ok: true; noteId: string } | { ok: false; error: string }> {
+  if (!discussionId.trim()) return { ok: false, error: 'commentId (the discussion id) is required' };
+  if (!body.trim()) return { ok: false, error: 'body is required' };
   const result = await gitlabApi(
     `projects/${gitlabProjectPath(project)}/merge_requests/${iid}/discussions/${encodeURIComponent(discussionId)}/notes`,
     config,
     { method: 'POST', body: { body } }
   );
   if (!result.ok) return { ok: false, error: result.error ?? `HTTP ${result.status}` };
-  return { ok: true, noteId: result.data?.id != null ? String(result.data.id) : '?' };
+  if (result.data?.id == null) return { ok: false, error: 'GitLab did not return the created note id' };
+  return { ok: true, noteId: String(result.data.id) };
 }
 
 /** Pure: review lines for `forge_pr_status` from the MR and its approvals. */

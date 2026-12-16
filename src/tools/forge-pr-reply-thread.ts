@@ -12,11 +12,11 @@ export const forgePrReplyThreadTool = tool({
   description:
     'Reply inside an existing inline review thread (REST POST /pulls/{pr}/comments/{commentId}/replies) — the first half of the reply-then-resolve workflow; the body is a tool argument, no shell. Replying does NOT resolve the thread, use forge_pr_resolve_thread afterwards. commentId must be the **first** (top-level) comment id of the thread — the `reply target` printed by forge_pr_threads; replies to replies are not supported by the GitHub API. On GitLab commentId is the discussion id printed by forge_pr_threads (POST .../discussions/{id}/notes). Detects GitHub/GitLab from the origin remote (override with backend); Forgejo is not supported yet.',
   args: {
-    pr: tool.schema.number().describe('PR number the thread belongs to'),
+    pr: tool.schema.number().describe('PR number (GitLab: merge request !N) the thread belongs to'),
     commentId: tool.schema
       .string()
       .describe(
-        'First (top-level) comment id of the thread — the `reply target` printed by forge_pr_threads. Replies to replies are rejected by the API.'
+        'GitHub: first (top-level) comment id of the thread — the `reply target` printed by forge_pr_threads; replies to replies are rejected by the API. GitLab: the discussion id printed by forge_pr_threads.'
       ),
     body: tool.schema.string().describe('Reply text (markdown)'),
     repo: tool.schema.string().optional().describe('Repo in owner/repo format (overrides detection target)'),

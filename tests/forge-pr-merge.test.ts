@@ -7,7 +7,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { forgePrMergeTool } from '../src/tools/forge-pr-merge';
 import { forgePrReviewTool } from '../src/tools/forge-pr-review';
-import { forgePrCommentsTool } from '../src/tools/forge-pr-comments';
 
 const ctx = { directory: '/tmp' };
 
@@ -49,18 +48,3 @@ describe('forge_pr_review', () => {
   });
 });
 
-describe('forge_pr_comments', () => {
-  it('routes GitLab to the merge request discussions (#126) without throwing', async () => {
-    const realFetch = globalThis.fetch;
-    globalThis.fetch = (async () => Response.json([])) as unknown as typeof fetch;
-    try {
-      const output = await forgePrCommentsTool.execute(
-        { pr: 1, backend: 'gitlab', repo: 'g/p' },
-        ctx as any
-      );
-      expect(output).not.toContain('not supported');
-    } finally {
-      globalThis.fetch = realFetch;
-    }
-  });
-});
