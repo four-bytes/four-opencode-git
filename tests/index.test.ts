@@ -81,7 +81,7 @@ describe("four-opencode-git", () => {
     delete process.env.FOUR_GIT_LEGACY_TOOLS;
     const { tools, hooks } = await setupV2();
 
-    expect(tools.size).toBe(34);
+    expect(tools.size).toBe(35);
     for (const name of [
       "git_diff",
       "git_status",
@@ -137,7 +137,7 @@ describe("four-opencode-git", () => {
     process.env.FOUR_GIT_LEGACY_TOOLS = "1";
     const { tools } = await setupV2();
 
-    expect(tools.size).toBe(58);
+    expect(tools.size).toBe(59);
     expect(tools.has("gh_issue_list")).toBe(true);
     expect(tools.has("gitlab_mr_create")).toBe(true);
     expect(tools.has("forgejo_pr_comments")).toBe(true);
@@ -153,7 +153,7 @@ describe("four-opencode-git", () => {
 
     expect(typeof hooks["experimental.chat.system.transform"]).toBe("function");
     const toolMap = hooks.tool as Record<string, unknown>;
-    expect(Object.keys(toolMap)).toHaveLength(34);
+    expect(Object.keys(toolMap)).toHaveLength(35);
     expect(toolMap.git_diff).toBeDefined();
     expect(toolMap.gh_issue_list).toBeUndefined();
   });
@@ -178,7 +178,7 @@ describe("four-opencode-git", () => {
     }
   });
 
-  test("V2 names equal the V1 buildToolMap names exactly (34 and 58)", async () => {
+  test("V2 names equal the V1 buildToolMap names exactly (35 and 59)", async () => {
     delete process.env.FOUR_GIT_LEGACY_TOOLS;
     const { tools } = await setupV2();
     const v1 = await (
@@ -186,7 +186,7 @@ describe("four-opencode-git", () => {
     )({ client: undefined });
     const v1Names = Object.keys(v1.tool as Record<string, unknown>).sort();
     expect([...tools.keys()].sort()).toEqual(v1Names);
-    expect(v1Names).toHaveLength(34);
+    expect(v1Names).toHaveLength(35);
 
     process.env.FOUR_GIT_LEGACY_TOOLS = "1";
     const legacy = await setupV2();
@@ -195,7 +195,7 @@ describe("four-opencode-git", () => {
     )({ client: undefined });
     const v1LegacyNames = Object.keys(v1Legacy.tool as Record<string, unknown>).sort();
     expect([...legacy.tools.keys()].sort()).toEqual(v1LegacyNames);
-    expect(v1LegacyNames).toHaveLength(58);
+    expect(v1LegacyNames).toHaveLength(59);
   });
 
   test("toV2Registration applies zod defaults when input is omitted", async () => {

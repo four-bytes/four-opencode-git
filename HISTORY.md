@@ -1,5 +1,18 @@
 # HISTORY — four-opencode-git
 
+## 0.10.0 — forge_workflow_dispatch: start a workflow_dispatch run (#120)
+- New `forge_workflow_dispatch` (`src/tools/forge-workflow-dispatch.ts`): `workflow` (file name),
+  `ref` (default: the repo's default branch), `inputs` (string key/values), `repo`, `backend`.
+  Forgejo: `POST /repos/{repo}/actions/workflows/{file}/dispatches` with `{ref, inputs,
+  return_run_info}`; GitHub: `gh api` with raw `-f` fields and `return_run_details`, retried
+  without the field when the host rejects it. GitLab → not supported.
+- Returns a compact confirmation with run id/number and link when the API returns them, else a
+  link to the workflow's runs. 401/403/404/422 map to one `✗` line with the likely cause.
+- Classified `mutating` in `src/mcp/adapter.ts`: read-only MCP mode does not register it.
+  Registry counts 35 default / 59 legacy (read-only unchanged: 16 / 28).
+- Tests: `tests/forge-workflow-dispatch.test.ts` (Forgejo via mocked fetch, GitHub via mocked
+  `runGh`, restored after the file as in #118).
+
 ## 0.9.0 — MCP: per-call `directory` on every tool (#112)
 - Over MCP every tool ran against the fixed `--root`; forge_* tools resolve backend and repo from
   the origin remote of `ctx.directory`, so a user-scope server always targeted one repo.

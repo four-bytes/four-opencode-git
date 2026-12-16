@@ -29,7 +29,7 @@ their Zod → JSON-Schema conversion must share one `zod` instance, otherwise ev
 |---|---|
 | `--root <dir>` | **Mandatory for server mode.** Every tool's default working directory. Missing / not a directory → exit 2 on stderr. Not needed with `--help` or `--list-tools`. |
 | `--read-only` | Default. Mutating tools are **not registered**, so they never appear in `tools/list`. |
-| `--allow-write` | Registers the mutating tools (issue/PR/label/reaction writes, repo archive, branch delete). |
+| `--allow-write` | Registers the mutating tools (issue/PR/label/reaction writes, workflow dispatch, repo archive, branch delete). |
 | `--list-tools` | Prints the tool list for the current mode and exits 0. |
 | `--help` | Usage, exit 0. |
 
@@ -43,13 +43,13 @@ argument; they receive the resolved absolute path.
 
 stdout carries JSON-RPC only in server mode; `--help` and `--list-tools` print their
 text to stdout and exit. Diagnostics go to stderr. `FOUR_GIT_LEGACY_TOOLS=1`
-also applies to the MCP entry (legacy profile: 58 tools instead of 34). Both counts
+also applies to the MCP entry (legacy profile: 59 tools instead of 35). Both counts
 are registry totals: read-only mode — the default — registers only the non-mutating
-ones (16 of 34, 28 of 58 with the legacy profile).
+ones (16 of 35, 28 of 59 with the legacy profile).
 `Tool.Result` is mapped to a single text block — `title`, `metadata` and
 `attachments` are dropped (no MCP channel for them on a call result).
 
-## Tools (34 default · 58 with legacy profile)
+## Tools (35 default · 59 with legacy profile)
 
 > **Legacy provider tools:** the provider-specific `gh_*`, `gitlab_*` and `forgejo_*` tools that
 > **duplicate** `forge_*` / `issue_list` (issue + PR create/list/view/close/comments/review/merge,
@@ -108,7 +108,7 @@ the `remote` line is omitted. Detached HEAD reports the 7-char short OID. Pass
   use it when a repo's issues live somewhere other than its forge. An unrecognised host
   returns `No issue backend for <host>.` as a plain string, not an error.
 
-### Forge-agnostic tools (20)
+### Forge-agnostic tools (21)
 
 Every `forge_*` tool detects GitHub, GitLab or Forgejo from `git remote get-url origin`;
 an optional `backend` overrides detection and `repo` overrides the detection target. Where a
@@ -149,6 +149,11 @@ backend is missing, the tool says so in one line instead of guessing.
 - `forge_label_remove` — remove labels from an issue/PR; label names are validated first
 - `forge_reaction_add` — add a reaction (`+1|-1|laugh|confused|heart|hooray|rocket|eyes`)
 - `forge_reaction_list` — reactions as counts, in first-occurrence order
+- `forge_workflow_dispatch` — **starts** a `workflow_dispatch` run (outward-facing: the workflow may
+  build or deploy). `workflow` is the file name (`demo-image.yml`), `ref` defaults to the default
+  branch, `inputs` are string key/values. Returns the run id + link when the API returns one, else
+  a link to the workflow's runs. Forgejo token needs `write:repository`; GitHub `actions: write`.
+  GitLab → not supported. Mutating: only registered with `--allow-write`
 
 ### GitHub — legacy (15)
 

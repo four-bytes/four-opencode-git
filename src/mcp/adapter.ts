@@ -77,7 +77,7 @@ export interface CallToolResultOptions {
  *
  * `ToolResult = string | { title?, output, metadata?, attachments? }`; MCP gets
  * the text only. Documented loss (all three branches are unreachable today —
- * 34/34 registered tools return a plain string):
+ * 35/35 registered tools return a plain string):
  *
  * - `title`      — MCP 2025-06-18 has `title` on *tools*, not on call results.
  * - `metadata`   — would need a declared `outputSchema`/`structuredContent`,
@@ -156,7 +156,7 @@ export function resolveCallDirectory(root: string, rawArguments: unknown): strin
 }
 
 /**
- * Builds the `ctx` the 34 tools expect. There is no client-supplied
+ * Builds the `ctx` the 35 tools expect. There is no client-supplied
  * `ctx.directory` over MCP, so the server passes the per-call `directory`
  * argument resolved by `resolveCallDirectory`, falling back to `--root` —
  * `v1ToolContext` (`src/lib/v2-adapter.ts:106`) is reused as-is with a
@@ -197,6 +197,7 @@ const MUTATING_TOOLS = [
   'forge_label_apply', // POST/PUT /issues/{n}/labels
   'forge_label_remove', // DELETE/PUT /issues/{n}/labels
   'forge_reaction_add', // POST /reactions
+  'forge_workflow_dispatch', // POST /actions/workflows/{file}/dispatches — starts a CI run
   // provider-specific, always on
   'gh_branch_cleanup', // DELETE of merged remote branches when dry_run=false
   'gh_pr_comment', // gh api --method POST /issues/{pr}/comments
