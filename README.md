@@ -29,7 +29,7 @@ their Zod → JSON-Schema conversion must share one `zod` instance, otherwise ev
 |---|---|
 | `--root <dir>` | **Mandatory for server mode.** Every tool's default working directory. Missing / not a directory → exit 2 on stderr. Not needed with `--help` or `--list-tools`. |
 | `--read-only` | Default. Mutating tools are **not registered**, so they never appear in `tools/list`. |
-| `--allow-write` | Registers the mutating tools (issue/PR/label/reaction writes, workflow dispatch, repo archive, branch delete). |
+| `--allow-write` | Registers the mutating tools (issue/PR/label/reaction writes, workflow dispatch, repo archive, branch delete, and the git write tools: fetch, pull, branch, worktree, commit, push, post-merge cleanup, forge branch cleanup). |
 | `--list-tools` | Prints the tool list for the current mode and exits 0. |
 | `--help` | Usage, exit 0. |
 
@@ -43,20 +43,20 @@ argument; they receive the resolved absolute path.
 
 stdout carries JSON-RPC only in server mode; `--help` and `--list-tools` print their
 text to stdout and exit. Diagnostics go to stderr. `FOUR_GIT_LEGACY_TOOLS=1`
-also applies to the MCP entry (legacy profile: 62 tools instead of 37). Both counts
+also applies to the MCP entry (legacy profile: 70 tools instead of 44). Both counts
 are registry totals: read-only mode — the default — registers only the non-mutating
-ones (18 of 37, 30 of 62 with the legacy profile).
+ones (18 of 44, 30 of 70 with the legacy profile).
 `Tool.Result` is mapped to a single text block — `title`, `metadata` and
 `attachments` are dropped (no MCP channel for them on a call result).
 
-## Tools (37 default · 62 with legacy profile)
+## Tools (44 default · 70 with legacy profile)
 
 > **Legacy provider tools:** the provider-specific `gh_*`, `gitlab_*` and `forgejo_*` tools that
 > **duplicate** `forge_*` / `issue_list` (issue + PR create/list/view/close/comments/review/merge,
 > status) are **off by default**. Set `FOUR_GIT_LEGACY_TOOLS=1` to re-enable them (and restart
 > opencode). Use the forge-agnostic `forge_*` tools instead — they detect GitHub/GitLab/Forgejo from
 > the origin remote. `git_*`, `issue_list`, every `forge_*` tool and the provider-only tools with no
-> `forge_*` equivalent (`gh_bot_review`, `gh_branch_cleanup`, `gh_release_info`, `gh_pr_comment`,
+> `forge_*` equivalent (`gh_bot_review`, `gh_release_info`, `gh_pr_comment`,
 > `forgejo_repo_list`, `forgejo_repo_create`, `forgejo_repo_archive`,
 > `gitlab_mr_comment`) are always on.
 
@@ -85,6 +85,69 @@ Clean tree → `tree      clean`; no upstream → `branch    main (no upstream)`
 the `remote` line is omitted. Detached HEAD reports the 7-char short OID. Pass
 `verbose: true` to append up to 10 changed paths. A missing repo returns
 `Not a git repository.` rather than throwing.
+
+### Git write tools (8) — #124, `--allow-write` only
+
+All eight are classified mutating: in read-only mode (the MCP default) they are not registered.
+`forge_branch_cleanup` is a forge tool, but it is listed here with the branch tools it belongs to
+and is not counted among the 24 forge-agnostic tools below.
+`add`/`remove`/`delete`-style actions print one line; list output (`git_worktree list`,
+`forge_branch_cleanup`) is a header plus one line per entry. Each action refuses the states that
+are unsafe for it (see below) instead of guessing; `git_fetch` only touches remote-tracking refs
+and therefore runs on a dirty tree.
+
+- `git_fetch` — fetch one configured remote with `--prune` (no tags, no submodules), optional
+  single ref; an explicit refspec into `refs/remotes/<remote>/` (a custom `remote.<name>.fetch` is
+  ignored); reports refs new/updated/pruned
+- `git_pull` — fast-forward the current branch to its upstream (fetch + `merge --ff-only`);
+  refuses a detached HEAD, a missing upstream, uncommitted changes to tracked files and a
+  diverged branch; a branch only ahead of its upstream is reported, not refused
+- `git_branch` — `create` (from a ref, default `HEAD`, never tracking it; `switch: true` checks it
+  out), `switch` (local branch, or a new one tracking `<remote>/<name>`; refuses tracked changes),
+  `delete` (never the current, a checked-out or a default branch; `-d` only — a branch not merged
+  by ancestry is deleted only when the forge reports a merged PR/MR with exactly its head, which
+  covers squash merges; `remote: true` also deletes it on the forge when a merged PR/MR has its
+  head or it is contained in the default branch after a fresh fetch of it; refuses a protected
+  branch, the head of an open PR/MR, a branch missing from a truncated listing and a remote that is
+  not the same repository as origin)
+- `git_worktree` — `add` (new branch from a ref, or an existing branch), `list`, `remove` (refuses
+  the main, a locked or a dirty worktree incl. untracked files, an unfinished merge/rebase, and
+  ignored files such as `.env` unless `discard_ignored: true`; never `--force`; the branch stays)
+- `forge_branch_cleanup` — GitHub, GitLab and Forgejo: lists (`dry_run`, the default) or deletes
+  remote branches whose merged PR/MR from the same repository has exactly their head, or whose
+  head is contained in the default branch (checked locally after a fetch). Never the default, a
+  protected branch or the head of an open PR/MR (an incomplete open list refuses deletion);
+  `remote_name` must be the same repository as origin; `limit` caps deletions per run. Replaces `gh_branch_cleanup` (now legacy).
+- `git_commit` — `paths` (stages exactly those, new/changed/deleted, and commits only them), `all`
+  (every tracked change) or what is staged; refuses a detached HEAD, a default/protected branch, an
+  unfinished merge/rebase and an empty commit; never adds a co-author or tool signature and refuses
+  a message carrying one; hooks run
+- `git_push` — the current branch to the same name on the remote (explicit refspec), sets the
+  upstream; refuses a default/protected branch and a branch whose upstream is another branch (e.g.
+  created tracking `origin/main`); `force: true` is `--force-with-lease` against the last fetched
+  state, never a plain `--force`
+- `git_post_merge_cleanup` — after a merge: fetch `--prune`, switch to the default branch,
+  fast-forward it, delete the merged branch with the `git_branch` rules (a squash-merged branch only
+  with a merged PR/MR of exactly its head); refuses a dirty tree and a default branch checked out in
+  another worktree; never resets or forces. `forge_pr_merge` points to it after a merge.
+
+Protected branches (never committed to, pushed to or deleted): `main`, `master`, the remote's
+default branch, plus `FOUR_GIT_PROTECTED_BRANCHES` (comma-separated, e.g. `develop`). For commit,
+push and cleanup the default is asked live — forge API for a forge-hosted `origin`, else
+`git ls-remote --symref` — for the branch's upstream remote (commit) or the push target; the cached
+`<remote>/HEAD` only adds to it. The forge lookup is capped at 5 s, ls-remote at 20 s; if no
+source answers and nothing is cached, the tool refuses (an empty remote has no default yet).
+
+**Credentials for fetch/pull/push** — the inherited credential-helper chain is switched off, so no
+browser or OAuth prompt (the only helper is the host-scoped `gh auth git-credential` for
+`github.com`, see below): `-c credential.helper=`, `-c core.askPass=`, `GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never`,
+`http.followRedirects=false`; inherited `GIT_ASKPASS`/`SSH_ASKPASS` are blanked, so no askpass
+program from the environment or config ever runs. Option-like remote/ref values are refused and
+`git_fetch` takes no refspec. An `https://` remote whose scheme, host and port equal a configured
+`FORGEJO_HOST_*`/`GITLAB_HOST_*` gets that token through a `GIT_ASKPASS` script that reads it from
+the git child's environment — never in argv, a URL or `.git/config`, and redacted from any output.
+`github.com` over https uses `gh auth git-credential`. ssh remotes stay with ssh; any other https
+host gets no credentials. Network git commands are killed after 120 s.
 
 ### Analysis dispatcher (1)
 
@@ -224,7 +287,7 @@ output is unchanged.
 - `gh_issue_list`, `gh_issue_close` (zombie detection)
 - `gh_issue_create` — create an issue; validates labels/assignees first, any unknown one aborts before the single POST
 - `gh_pr_comments` — conversation, review verdicts and inline comments (GraphQL `reviewThreads`), each with its full text; marks open human threads
-- `gh_branch_cleanup` (dry_run first), `gh_release_info`, `gh_bot_review`
+- `gh_branch_cleanup` (GitHub only, dry_run first — legacy, use `forge_branch_cleanup`), `gh_release_info`, `gh_bot_review`
 - `gh_issue_view` — issue detail: state, labels, full body, comment count
 - `gh_issue_edit` — edit an issue title/body (duplicate of `forge_issue_edit`)
 - `gh_pr_close` — close a PR without merging, with an optional comment

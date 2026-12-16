@@ -45,9 +45,11 @@ interface ProbeResult {
   data: any;
 }
 
-async function probe(url: string, timeoutMs: number): Promise<ProbeResult> {
+async function probe(url: string, timeoutMs: number, signal?: AbortSignal): Promise<ProbeResult> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const onAbort = () => controller.abort();
+  signal?.addEventListener('abort', onAbort, { once: true });
   try {
     const res = await fetch(url, { redirect: 'manual', signal: controller.signal });
     if (!res.ok) return { ok: false, data: null };
@@ -57,6 +59,7 @@ async function probe(url: string, timeoutMs: number): Promise<ProbeResult> {
     return { ok: false, data: null };
   } finally {
     clearTimeout(timer);
+    signal?.removeEventListener('abort', onAbort);
   }
 }
 
@@ -65,21 +68,27 @@ async function probe(url: string, timeoutMs: number): Promise<ProbeResult> {
  * Gitea/Forgejo expose `/api/v1/version` ({version}), GitLab `/api/v4/version`.
  * Cached per host. Returns null when neither endpoint answers.
  */
-export async function detectSelfHostedForge(host: string): Promise<'forgejo' | 'gitlab' | null> {
+export async function detectSelfHostedForge(
+  host: string,
+  signal?: AbortSignal
+): Promise<'forgejo' | 'gitlab' | null> {
   const cached = SELF_HOSTED_CACHE.get(host);
   if (cached !== undefined) return cached;
+  if (signal?.aborted) return null;
 
   let result: 'forgejo' | 'gitlab' | null = null;
-  const gitea = await probe(`https://${host}/api/v1/version`, 3000);
+  const gitea = await probe(`https://${host}/api/v1/version`, 3000, signal);
   if (gitea.ok && typeof (gitea.data as any)?.version === 'string') {
     result = 'forgejo';
   } else {
-    const gitlab = await probe(`https://${host}/api/v4/version`, 3000);
+    if (signal?.aborted) return null;
+    const gitlab = await probe(`https://${host}/api/v4/version`, 3000, signal);
     if (gitlab.ok && typeof (gitlab.data as any)?.version === 'string') {
       result = 'gitlab';
     }
   }
-  SELF_HOSTED_CACHE.set(host, result);
+  // An aborted probe proves nothing: never cache its null.
+  if (!signal?.aborted) SELF_HOSTED_CACHE.set(host, result);
   return result;
 }
 
@@ -90,14 +99,15 @@ export async function detectSelfHostedForge(host: string): Promise<'forgejo' | '
 export async function resolveBackendWithSelfHosted(
   remoteUrl: string | null,
   env: Record<string, string | undefined>,
-  override?: Backend
+  override?: Backend,
+  signal?: AbortSignal
 ): Promise<Backend | null> {
   const backend = resolveBackend(remoteUrl, env, override);
   if (backend) return backend;
   const host = remoteHostname(remoteUrl);
   if (!host) return null;
   if (env.FOUR_GIT_AUTO_DETECT_SELF_HOSTED !== '1') return null;
-  return detectSelfHostedForge(host);
+  return detectSelfHostedForge(host, signal);
 }
 
 export async function getRemoteUrl(cwd: string): Promise<string | null> {
@@ -123,20 +133,21 @@ export type ForgeContextResult =
 
 export async function resolveForgeContext(
   cwd: string,
-  opts: { backend?: Backend; repo?: string } = {}
+  opts: { backend?: Backend; repo?: string; signal?: AbortSignal } = {}
 ): Promise<ForgeContextResult> {
   const remoteUrl = await getRemoteUrl(cwd);
   const backend = await resolveBackendWithSelfHosted(
     remoteUrl,
     { ...process.env, ...forgejoVars(), ...gitlabVars() },
-    opts.backend
+    opts.backend,
+    opts.signal
   );
   if (!backend) return { ok: false, message: noBackendMessage(remoteUrl) };
 
   let repo = opts.repo ?? null;
   if (!repo) {
     try {
-      if (backend === 'github') repo = await resolveRepo(undefined, cwd);
+      if (backend === 'github') repo = await resolveRepo(undefined, cwd, opts.signal);
       else if (backend === 'forgejo') repo = await getForgejoRepo(cwd);
       else repo = await getGitLabProjectId(cwd);
     } catch (err) {

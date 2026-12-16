@@ -1,5 +1,117 @@
 # HISTORY — four-opencode-git
 
+## 0.17.0 — git write tools, part B (#124)
+- New, mutating (only with `--allow-write`): `git_commit` (paths / all / staged; refuses a detached
+  HEAD, a protected branch, an unfinished merge/rebase, an empty commit and a message with a
+  co-author or tool signature — never adds one), `git_push` (current branch to the same name,
+  explicit refspec, upstream set; refuses protected branches and a branch tracking another branch;
+  `force` only as `--force-with-lease` on the last fetched state), `git_post_merge_cleanup` (fetch
+  --prune, switch to the default branch, fast-forward, delete the merged branch with the git_branch
+  rules; refuses a dirty tree and a default branch checked out in another worktree).
+- Protected branches: main, master, the remote default plus `FOUR_GIT_PROTECTED_BRANCHES`.
+- `forge_pr_merge` (GitHub/Forgejo) now points to `git_post_merge_cleanup` instead of a shell
+  `git branch -D` line.
+- Acceptance test `tests/git-cycle-e2e.test.ts`: issue → branch → commit → push → PR → squash
+  merge → cleanup with tools only, against a stateful fake Forgejo and a local bare remote.
+- Re-review follow-ups: control test for an option-like `branch.<n>.merge` (resolvable through a
+  wildcard fetch refspec), runtime test that ssh receives a blank `SSH_ASKPASS` and
+  `SSH_ASKPASS_REQUIRE=never`.
+- Tool counts: 44 default (18 read-only), 70 legacy (30 read-only).
+- Review hardening (before merge): the remote default branch is resolved live for commit, push and
+  cleanup (forge API for a forge-hosted origin, else `ls-remote --symref` through the auth path,
+  20 s), the cached `<remote>/HEAD` only adds to it; unresolvable → refused (fail safe). Commit
+  checks the branch's upstream remote; a URL/path remote is asked directly; `gitAuthFor` plans a
+  URL remote for itself. `git_post_merge_cleanup` rejects remote `.`. Commit and push no longer
+  read git's prose (locale): pre-checks by exit code, `--numstat`, `push --porcelain` flags. Tests:
+  default `trunk` with missing/stale/foreign HEAD, upstream remote, URL remote, fail safe, no
+  remote; deletion in `paths`; locale; push over real HTTPS (push URL decides the token, Basic auth
+  via askpass only, inherited askpass never run, token redacted from a server message).
+- Second review round: the live lookup is bounded — `forgejoApi`/`gitlabApi` take `timeoutMs`
+  (AbortSignal), `runGh` now kills `gh` on its timeout (the parameter was ignored), the forge
+  lookup is capped at 5 s and raced, then ls-remote (20 s), then the cache. A reachable empty
+  remote has no default yet (allowed); an unreachable one without cache is refused. Push rejection
+  reasons no longer read git's prose: one `ls-remote` of the push URL (never the fetch URL) tells
+  lease failure and non-fast-forward apart, anything else passes the remote's reason on.
+  An existing relative path remote (`remote.git`) is asked directly. `git_post_merge_cleanup`
+  switches to and fast-forwards the live default, the same one it protects. Tests: hanging forge
+  (aborted and signal-ignoring), hung `gh`, relative path, stale `origin/HEAD` in cleanup, hook
+  rejection.
+- Third review round: `ls-remote --symref` lists all refs; only a remote with no refs at all is
+  empty (first push allowed). Refs without a readable HEAD (unborn or hidden) or a detached HEAD
+  leave the default unknown → refused unless the forge or the cache answers. The forge lookup's
+  deadline now aborts what is still running: an AbortSignal goes through `resolveForgeContext`,
+  the self-hosted probes (an aborted probe is not cached), `resolveRepo`/`runGh` (kills `gh`) and
+  the API request. Tests: empty, unborn, detached and normal remotes; no `gh` child survives the
+  deadline; probes aborted at the deadline.
+- Fourth review round: `runGitAuthed` caps the child's output (stdout 8 MiB by default, stderr
+  64 KiB); over a cap the child is killed, reading stops and `truncated` is reported; a token cut
+  at the cap is still redacted. The default lookup is cheap again: `ls-remote --symref <remote>
+  HEAD` first; only without a HEAD line a second `ls-remote` capped at 4 KiB decides empty
+  (no refs) vs. unknown (refs, no readable HEAD). Tests: 5000 refs with normal and unborn HEAD
+  stay fast and bounded, endless stdout/stderr writers are killed at the cap, cut-token redaction.
+- Fifth review round: stderr no longer stops a command by default — a fetch of many branches
+  writes a line per ref there (2,500 branches ≈ 176 KB). Without a cap only the last 64 KiB of
+  stderr are kept (`[…]` marks the dropped head, a token cut there is redacted); the kill on
+  stderr is opt-in (`maxStderrBytes`, used by the ls-remote probes) and reported as
+  `stderrTruncated` / "error output over N bytes — stopped". Tests: git_fetch of 2,500 new
+  branches, 500 KB of stderr keeps the tail and succeeds, opt-in stderr kill.
+- PR #134 review threads (cubic): `git_fetch` takes configured remotes only and fetches with an
+  explicit refspec and an empty `--refmap`, so a custom `remote.<name>.fetch` cannot write outside
+  `refs/remotes/<remote>/`; `git_pull` fetches exactly `merge → tracking ref` the same way and
+  reports a branch that is only ahead instead of calling it diverged; fetch, pull and push never
+  recurse into submodules (the askpass would answer another host). Branch deletion on the forge
+  (`git_branch remote:true`, `forge_branch_cleanup`) keeps the head of an open PR/MR from this
+  repository, refuses when the open list or the branch listing is truncated, refreshes the default
+  branch before the containment check and requires `remote_name` to be the same repository as
+  origin (checked before anything is deleted). `forge_branch_cleanup` runs the ancestry check only
+  for undecided branches, once per head. `git_worktree remove` refuses an unfinished merge/rebase
+  and ignored files (`discard_ignored: true` to accept). `currentBranch` reads the full ref (a tag
+  of the same name no longer yields `heads/x`). Sub-second timeouts read `200ms`, not `0s`. Tests
+  clean their temp dirs; the inherited-askpass test now meets a real 401 challenge (with a control
+  that plain git does run the askpass there). Docs: `--allow-write` scope, credential-helper
+  wording, `forge_branch_cleanup` placement, AGENTS always-on list.
+- PR #134 review threads on part B: `git_commit` takes paths literally (`--literal-pathspecs`),
+  refuses an empty path entry instead of dropping it, and treats "Generated with/by" as a
+  signature only in the trailer block; `git_push` refuses a remote with several push URLs and
+  reads "new branch" only from the porcelain flag; `git_post_merge_cleanup` stops when the
+  default branch is missing after the fetch and reports a refused forge delete as ✗; `runGh`
+  timeouts are opt-in again (only the bounded lookups pass one); partial tokens are redacted at
+  any overlap, and only in cut output; one definition of the protected base names;
+  `gh_pr_merge` names `git_post_merge_cleanup`; all git test suites remove their temp dirs.
+
+## 0.16.0 — git write tools, part A (#124)
+- New, mutating (only with `--allow-write`): `git_fetch` (prune, optional ref), `git_pull`
+  (fast-forward only), `git_branch` (create / switch / delete, `remote: true` deletes on the forge),
+  `git_worktree` (add / list / remove), `forge_branch_cleanup` (dry run by default). Actions print
+  one line, list actions a header plus one line per entry; each action refuses only the states that
+  are unsafe for it (e.g. pull a dirty tree or a diverged branch, delete the current, a checked-out
+  or a default branch; fetch only touches remote-tracking refs). New branches never track their
+  start point.
+- Branch deletion never forces blindly: a branch not merged by ancestry (squash/rebase merge) is
+  deleted only when the forge reports a merged PR/MR from the same repository with exactly its
+  head. Remote deletion and `forge_branch_cleanup` work on GitHub (`gh`), GitLab and Forgejo (API
+  with the configured host token); protected and default branches are never touched.
+- Network auth for fetch/pull (`src/lib/git-auth.ts`): inherited credential helpers off (GitHub: host-scoped
+  `gh auth git-credential` only) and no prompts (no
+  browser/OAuth window), redirects not followed; an https remote on exactly a configured
+  Forgejo/GitLab origin gets its token via a `GIT_ASKPASS` script reading the child's environment
+  (never argv, URL or `.git/config`; redacted from output); `github.com` uses
+  `gh auth git-credential`; ssh unchanged; other hosts get nothing. Network git is killed after 120 s.
+- `gh_branch_cleanup` moves to the legacy profile (`FOUR_GIT_LEGACY_TOOLS=1`); `forge_branch_cleanup`
+  replaces it on all forges. Tool counts: 41 default (18 read-only), 67 legacy (30 read-only).
+- Tests: `tests/git-write-tools.test.ts` (real repos with a bare remote), `tests/git-auth.test.ts`
+  (credential plan per host, askpass, redaction, a real git run against a hang-up port, timeout),
+  `tests/forge-branches.test.ts` (Forgejo/GitLab recorded API answers), `tests/forge-branches-github.test.ts`.
+- Review hardening: option-like `remote`/`ref` values are refused in `fetchRemote`/`remoteUrl`
+  themselves (every caller), in `git_branch`/`forge_branch_cleanup` `remote_name` and in
+  `branch.<name>.remote/.merge` read by `git_pull`; `git_fetch.ref` accepts no refspec (`+`, `:`;
+  `refs/` only under heads/tags), so a fetch never moves a local branch. Inherited `GIT_ASKPASS`,
+  `SSH_ASKPASS` and `core.askPass` are neutralised (empty `GIT_ASKPASS`, `-c core.askPass=`,
+  `SSH_ASKPASS_REQUIRE=never`), set only in token mode. The askpass dir is reused per process and
+  removed on exit. Fork detection fails closed: unknown head repo (Forgejo), missing source project
+  id (GitLab) or `isCrossRepository` not `false` (GitHub) never count as this repository.
+- Part B follows: `git_commit`, `git_push`, post-merge cleanup.
+
 ## 0.15.1 — Review follow-ups for #128/#129 (#132)
 - `forge_pr_threads` `since` is strict ISO 8601 (`YYYY-MM-DD` or `YYYY-MM-DDThh:mm[:ss[.f]]` with
   optional `Z`/`±hh:mm`): calendar-checked (`2026-02-30` is rejected, not rolled over), `12/14/2026`

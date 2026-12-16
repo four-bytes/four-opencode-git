@@ -113,7 +113,7 @@ export async function mergeGhPr(
   logDebugEvent('gh_pr_merge.done', { pr: prNum, method });
   return [
     `✓ PR #${prNum} "${pr.title}" merged via ${method} into ${pr.baseRefName}${branchNote}.`,
-    `  local cleanup: git checkout ${pr.baseRefName} && git pull --ff-only && git branch -D ${pr.headRefName} && git fetch --prune`,
+    `  local cleanup: git_post_merge_cleanup branch=${pr.headRefName}`,
   ].join('\n');
 }
 
@@ -123,7 +123,7 @@ export async function mergeGhPr(
 
 export const ghPrMergeTool = tool({
   description:
-    'Merge a GitHub pull request through the gh CLI (default: squash + delete branch). Refuses when the PR is merged, not open, conflicting, blocked by branch protection, or has requested changes / an open human review thread (bot findings never block). A successful merge closes issues referenced with "Closes #N". Local cleanup (checkout base, pull, delete branch) stays with git. Merge only after the local gate decided to.',
+    'Merge a GitHub pull request through the gh CLI (default: squash + delete branch). Refuses when the PR is merged, not open, conflicting, blocked by branch protection, or has requested changes / an open human review thread (bot findings never block). A successful merge closes issues referenced with "Closes #N". Local cleanup afterwards: git_post_merge_cleanup (switch to the base, fast-forward, delete the merged branch). Merge only after the local gate decided to.',
 
   args: {
     pr: tool.schema.number().describe('PR number to merge'),

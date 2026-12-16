@@ -184,6 +184,15 @@ export type ToolAccess = 'read-only' | 'mutating';
  * POST/PATCH/PUT/DELETE request, a `gh` write subcommand or a branch deletion.
  */
 const MUTATING_TOOLS = [
+  // git write tools (#124): local refs/branches/worktrees, fetch with token auth
+  'git_fetch', // git fetch --prune — updates remote-tracking refs
+  'git_pull', // fetch + merge --ff-only — moves the current branch
+  'git_branch', // create / switch / delete (local; remote=true: DELETE branch via forge API)
+  'git_worktree', // worktree add / remove
+  'git_commit', // commit on a feature branch
+  'git_push', // push the current branch (force only with lease)
+  'git_post_merge_cleanup', // switch default, fast-forward, delete merged branch
+  'forge_branch_cleanup', // DELETE merged remote branches when dry_run=false
   // forge_* dispatchers → gh/forgejo/gitlab write helpers
   'forge_issue_close', // gh issue close / PATCH state=closed
   'forge_issue_create', // POST /repos/{repo}/issues
@@ -200,12 +209,12 @@ const MUTATING_TOOLS = [
   'forge_issue_edit', // PATCH issues/{n} (GitLab: PUT) — title/body
   'forge_workflow_dispatch', // POST /actions/workflows/{file}/dispatches — starts a CI run
   // provider-specific, always on
-  'gh_branch_cleanup', // DELETE of merged remote branches when dry_run=false
   'gh_pr_comment', // gh api --method POST /issues/{pr}/comments
   'forgejo_repo_create', // POST /user/repos | /orgs/{org}/repos
   'forgejo_repo_archive', // PATCH archived
   'gitlab_mr_comment', // POST merge request notes
   // legacy profile (FOUR_GIT_LEGACY_TOOLS=1)
+  'gh_branch_cleanup', // DELETE of merged remote branches when dry_run=false
   'gh_issue_close',
   'gh_issue_create',
   'gh_issue_edit', // gh issue edit (title/body)

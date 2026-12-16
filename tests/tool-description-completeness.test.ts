@@ -64,15 +64,15 @@ afterEach(() => {
 });
 
 describe('tool descriptions: both registry profiles', () => {
-  test('default profile registers 37 tools (18 of them in read-only mode)', () => {
+  test('default profile registers 44 tools (18 of them in read-only mode)', () => {
     const registry = registryFor(false);
-    expect(Object.keys(registry)).toHaveLength(37);
+    expect(Object.keys(registry)).toHaveLength(44);
     expect(selectTools(registry, { readOnly: true }).registered).toHaveLength(18);
   });
 
-  test('legacy profile (FOUR_GIT_LEGACY_TOOLS=1) registers 62 tools (30 read-only)', () => {
+  test('legacy profile (FOUR_GIT_LEGACY_TOOLS=1) registers 70 tools (30 read-only)', () => {
     const registry = registryFor(true);
-    expect(Object.keys(registry)).toHaveLength(62);
+    expect(Object.keys(registry)).toHaveLength(70);
     expect(selectTools(registry, { readOnly: true }).registered).toHaveLength(30);
   });
 

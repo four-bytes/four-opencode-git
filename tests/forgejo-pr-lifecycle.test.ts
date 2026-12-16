@@ -158,7 +158,7 @@ describe('forgejo_pr_merge', () => {
       async (calls) => {
         const out = await forgejoPrMergeTool.execute({ pr: 20 }, ctx(REPO));
         expect(out).toContain('✓ PR !20 merged via squash (12345678) into main');
-        expect(out).toContain('git branch -D feat/17-thing');
+        expect(out).toContain('local cleanup: git_post_merge_cleanup branch=feat/17-thing');
         const post = calls.find((c) => c.method === 'POST')!;
         expect(post.body).toEqual({
           Do: 'squash',
