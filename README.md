@@ -140,7 +140,10 @@ entries (`limit`) and the pagination caps, which are marked when they cut; never
   hidden unless `include_resolved` is set. Capped at `first: 100` threads and 100
   comments per thread with no cursor following, so a very busy PR may omit threads.
   GitLab: resolvable MR discussions (up to 10 pages of 100); the discussion id is both the
-  resolve handle and the reply target
+  resolve handle and the reply target. Filters (#129), combinable, for both formats:
+  `state` (`open` default / `resolved` / `all`; `include_resolved` stays as alias of `all`),
+  `since` (ISO date: threads with a comment at or after it), `author`, `path` (prefix).
+  `format: "structured"` prints a fixed key/value work list (see below)
 - `forge_pr_resolve_thread` — resolve one thread by id (GraphQL `resolveReviewThread`)
   and report the `isResolved` GitHub returns instead of assuming success. GitLab:
   `PUT …/discussions/{id}?resolved=true`, needs `pr` (the MR `!N`)
@@ -174,6 +177,45 @@ entries (`limit`) and the pagination caps, which are marked when they cut; never
   max 400), timestamps/ANSI stripped, 16 000 chars per job. Forgejo 17+ reads jobs and logs via
   `actions/runs/{id}/jobs` + `actions/jobs/{id}/logs`; on 15.x the tool shows the job states (from
   `actions/tasks`) and the run link. GitLab → not supported
+
+**Work through open review points since a date** (#129):
+
+```
+forge_pr_threads { pr: 1069, format: "structured", state: "open", since: "2026-12-14" }
+```
+
+```
+REVIEW THREADS — GITLAB MR !1069
+  total     4 (2 open, 1 resolved, 1 general)
+  shown     1
+  filter    state=open since=2026-12-14
+  truncated no
+
+thread    d-new
+state     open
+outdated  no
+path      src/B.php
+line      187
+commit    head9
+severity  Important
+reply_to  d-new
+comments  2
+comment   2 @linus.jolmes 2026-12-14T10:00:00Z
+  **Important**: guests can lose access to their order.
+comment   3 @robby 2026-12-15T08:00:00Z
+  Fix folgt.
+```
+
+Per thread: `state` (`open`/`resolved`/`comment` for a general comment that cannot be resolved),
+`outdated` (GitHub: the line changed since the comment; GitLab: written on an older MR version
+than the current head, `unknown` when the head cannot be read), `commit` (GitHub: the first
+comment's original commit; GitLab: `position.head_sha`), `severity` (label at the start of the
+first line: `**Important**`, `[Nit]`, `Blocker -`, `Severity: Major`; else `-`), `reply_to` (the id
+`forge_pr_reply_thread` takes; `-` for general comments, answer those with a normal comment).
+General comments (GitHub conversation comments and review bodies, GitLab individual notes) show
+up as path-less threads with `state: "all"`. Comment bodies are complete and indented by two
+spaces; caps are by count only and listed under `truncated`. Without the new arguments the text
+output is unchanged.
 
 ### GitHub — legacy (15)
 

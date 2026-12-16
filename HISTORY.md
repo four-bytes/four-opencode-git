@@ -1,5 +1,25 @@
 # HISTORY — four-opencode-git
 
+## 0.15.0 — forge_pr_threads: structured format and filters (#129)
+- `format: "structured"`: fixed key/value lines per thread (`thread`, `state`, `outdated`, `path`,
+  `line`, `commit`, `severity`, `reply_to`, `comments`) with every comment in full, and a header
+  with total/open/resolved/general counts, the applied filter and count-cap markers. Modelled on
+  `git_log_structured`, no JSON.
+- Filters for both formats, combinable: `state` (`open`/`resolved`/`all`, `include_resolved` stays
+  as alias of `all`; `state` wins), `since` (ISO date, threads with a comment at or after it),
+  `author` (case-insensitive, `@` ignored), `path` (exact or prefix). Invalid `state`/`since`
+  fails before any request. A filtered text listing appends `· filter …` to its header.
+- General comments (GitHub conversation comments and review bodies, GitLab individual notes)
+  appear in `structured` with `state: all` as `state: comment`, `path: -`.
+- `commit` / `outdated`: GitHub `originalCommit` and `isOutdated`; GitLab `position.head_sha`
+  against the MR head (one extra `GET …/merge_requests/:iid`, structured only; `unknown` when it
+  fails). `severity` from a label at the start of the first line.
+- The default text output is byte-identical without the new arguments (regression test against
+  the 0.14.0 output). Fix: the GitHub thread-list truncation marker counted shown threads instead
+  of threads read once a filter applied.
+- Tests: `tests/forge-pr-threads-structured.test.ts`, fixture `tests/fixtures/gh-review-threads.ts`.
+- README: worked example "open review points since date X".
+
 ## 0.14.0 — Comment texts are never truncated (#128)
 - Rule: comment-reading tools print every comment in full on every backend. Output is limited by
   entry count (`limit`) and marked pagination caps only, never by text length.

@@ -10,6 +10,16 @@
 
 import { formatCommentBlock } from './comment-text';
 import { isBotLogin } from './gh-reviews';
+import {
+  countThreads,
+  deriveSeverity,
+  filterReviewThreads,
+  formatStructuredThreads,
+  splitForText,
+  withFilterNote,
+  type ReviewThread,
+  type ThreadFilter,
+} from './review-threads';
 import { getGitLabConfig, gitlabApi, type GitLabConfig } from './gitlab-utils';
 
 /** Pages of 100 discussions; a MR with more than this is reported as truncated. */
@@ -41,6 +51,8 @@ interface Note {
   line: number | null;
   resolvable: boolean;
   resolved: boolean;
+  /** `position.head_sha`: the MR version the diff note was written on. */
+  headSha: string | null;
 }
 
 /** `group/project` or an already encoded id → the form the API path needs. */
@@ -64,6 +76,7 @@ function toNote(raw: any): Note | null {
     line: typeof lineValue === 'number' ? lineValue : null,
     resolvable: raw.resolvable === true,
     resolved: raw.resolved === true,
+    headSha: typeof position?.head_sha === 'string' ? position.head_sha : null,
   };
 }
 
@@ -99,6 +112,39 @@ export function mapGitlabThreads(discussions: unknown): GitlabThreadView[] {
         noteIds: d.notes.map((n) => n.id),
       };
     });
+}
+
+/**
+ * Pure: raw discussions → structured threads (#129). Resolvable discussions keep
+ * their state; every other discussion (individual notes, non-resolvable comments)
+ * is a general thread (`state: comment`). `commit` is the first note's
+ * `position.head_sha`; a diff note is `outdated` when that differs from the MR's
+ * current head (`mrHeadSha`), i.e. it was written on an older version of the MR —
+ * `null` (unknown) when the head could not be read.
+ */
+export function gitlabReviewThreads(discussions: unknown, mrHeadSha: string | null): ReviewThread[] {
+  return discussionNotes(discussions).map((d) => {
+    const first = d.notes[0]!;
+    const resolvable = d.notes.filter((n) => n.resolvable);
+    const thread = first.resolvable;
+    const state: ReviewThread['state'] = !thread
+      ? 'comment'
+      : resolvable.every((n) => n.resolved)
+        ? 'resolved'
+        : 'open';
+    return {
+      id: d.id,
+      state,
+      outdated: first.headSha === null ? false : mrHeadSha === null ? null : first.headSha !== mrHeadSha,
+      path: first.path || null,
+      line: first.line,
+      commit: first.headSha,
+      severity: deriveSeverity(first.body),
+      replyTarget: d.id,
+      comments: d.notes.map((n) => ({ id: n.id, author: n.author, date: n.createdAt, body: n.body })),
+      commentTotal: d.notes.length,
+    };
+  });
 }
 
 /** Unresolved threads started by a human: what blocks a merge that requires resolved threads. */
@@ -281,18 +327,39 @@ export async function getGitlabMrComments(project: string, iid: number, limit: n
   return formatGitlabMrComments(iid, result.discussions, limit, result.truncated);
 }
 
-/** `forge_pr_threads` for GitLab. */
+/** `forge_pr_threads` for GitLab: text (default, unchanged without filters) or structured (#129). */
 export async function getGitlabMrThreads(
   project: string,
   iid: number,
-  includeResolved: boolean,
+  filter: ThreadFilter,
+  format: 'text' | 'structured',
   cwd: string
 ): Promise<string> {
   const cfg = getGitLabConfig(cwd);
   if (!cfg.ok) return cfg.message;
   const result = await fetchGitlabDiscussions(project, iid, cfg.config);
   if (!result.ok) return `Failed to read discussions of MR !${iid}: ${result.error}`;
+
+  if (format === 'structured') {
+    const mr = await gitlabApi(`projects/${gitlabProjectPath(project)}/merge_requests/${iid}`, cfg.config);
+    const head = mr.ok ? (mr.data?.diff_refs?.head_sha ?? mr.data?.sha) : null;
+    const all = gitlabReviewThreads(result.discussions, typeof head === 'string' ? head : null);
+    return formatStructuredThreads(
+      {
+        target: `GITLAB MR !${iid}`,
+        ...countThreads(all),
+        filter,
+        truncation: result.truncated ? [`discussions: first ${GITLAB_DISCUSSION_PAGES} pages of 100`] : [],
+      },
+      filterReviewThreads(all, filter)
+    );
+  }
+
   const all = mapGitlabThreads(result.discussions);
-  const threads = includeResolved ? all : all.filter((t) => !t.isResolved);
-  return formatGitlabThreads(iid, threads, all.length - threads.length, result.truncated);
+  const { threads, hidden } = splitForText(all, filter, (t) => ({
+    resolved: t.isResolved,
+    path: t.path || null,
+    comments: t.notes,
+  }));
+  return withFilterNote(formatGitlabThreads(iid, threads, hidden, result.truncated), filter);
 }
