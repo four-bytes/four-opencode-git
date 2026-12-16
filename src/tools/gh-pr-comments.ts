@@ -10,6 +10,7 @@ import {
   type GhReviewSummary,
 } from '../lib/gh-reviews';
 import { logDebugEvent } from '../lib/debug-logger';
+import { formatCommentBlock } from '../lib/comment-text';
 
 interface Entry {
   at: string;
@@ -18,18 +19,9 @@ interface Entry {
 
 const day = (iso: string) => (iso ? iso.slice(0, 10) : '????-??-??');
 
-/** First line of a body, trimmed to `max` characters — mirrors forgejo-utils `summarizeBody`. */
-function firstLine(body: string, max = 100): string {
-  const lines = body.replace(/\r\n/g, '\n').trim().split('\n');
-  let line = (lines[0] ?? '').trim();
-  if (line.length > max) line = `${line.slice(0, max - 1)}…`;
-  const rest = lines.length - 1;
-  return rest > 0 ? `${line} (+${rest} lines)` : line;
-}
-
 /**
  * Conversation comments, review verdicts and inline review comments, merged in
- * time order, one line each. Open human inline threads are marked `OPEN`.
+ * time order, each with its full text (#128). Open human inline threads are marked `OPEN`.
  * Pure — exported for testing.
  */
 export function formatGhPrComments(
@@ -46,17 +38,16 @@ export function formatGhPrComments(
     const createdAt = (c as any)?.created_at ?? '';
     entries.push({
       at: createdAt,
-      line: `  ${day(createdAt)} ${author}${bot}: ${firstLine((c as any)?.body ?? '')}`,
+      line: formatCommentBlock(`  ${day(createdAt)} ${author}${bot}`, (c as any)?.body ?? ''),
     });
   }
 
   for (const r of summary.reviews) {
     if (r.state === 'PENDING' || r.dismissed) continue;
     const bot = r.bot ? ' (bot)' : '';
-    const body = r.body.trim() ? `: ${firstLine(r.body)}` : '';
     entries.push({
       at: r.submittedAt,
-      line: `  ${day(r.submittedAt)} ${r.author} ${r.state}${bot}${body}`,
+      line: formatCommentBlock(`  ${day(r.submittedAt)} ${r.author} ${r.state}${bot}`, r.body),
     });
   }
 
@@ -68,7 +59,7 @@ export function formatGhPrComments(
       const mark = open.has(t.key) ? 'OPEN ' : resolved.has(t.key) ? 'resolved ' : '';
       entries.push({
         at: c.createdAt,
-        line: `  ${day(c.createdAt)} ${c.author}${c.bot ? ' (bot)' : ''} ${mark}${where}: ${firstLine(c.body)}`,
+        line: formatCommentBlock(`  ${day(c.createdAt)} ${c.author}${c.bot ? ' (bot)' : ''} ${mark}${where}`, c.body),
       });
     }
   }
@@ -121,7 +112,7 @@ export async function getGhPrComments(
 
 export const ghPrCommentsTool = tool({
   description:
-    "Read a GitHub PR's conversation, review verdicts and inline review comments — one line each, time-ordered — and report open human threads (unresolved inline conversations or changes requested by someone other than the author). An open human thread blocks merge; bot findings never do. A reply does not resolve a thread — it is resolved in the GitHub UI.",
+    "Read a GitHub PR's conversation, review verdicts and inline review comments — time-ordered, each with its full text (never truncated) — and report open human threads (unresolved inline conversations or changes requested by someone other than the author). An open human thread blocks merge; bot findings never do. A reply does not resolve a thread — it is resolved in the GitHub UI.",
 
   args: {
     pr: tool.schema.number().describe('PR number'),

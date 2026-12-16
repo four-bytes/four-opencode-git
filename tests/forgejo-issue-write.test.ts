@@ -19,7 +19,6 @@ import {
   repoFromRemoteUrl,
   resolveLabelIds,
   splitLabels,
-  summarizeBody,
 } from '../src/lib/forgejo-utils';
 import { API, ctx, exampleRepo, withForgejo } from './forgejo-helpers';
 
@@ -56,15 +55,10 @@ describe('matchLabelIds', () => {
   });
 });
 
-describe('splitLabels / summarizeBody', () => {
+describe('splitLabels', () => {
   it('splits and trims comma lists', () => {
     expect(splitLabels(' bug, agent-code ,,')).toEqual(['bug', 'agent-code']);
     expect(splitLabels(undefined)).toEqual([]);
-  });
-
-  it('keeps the first line and counts the rest', () => {
-    expect(summarizeBody('one\ntwo\nthree')).toBe('one (+2 lines)');
-    expect(summarizeBody('x'.repeat(120), 10)).toBe(`${'x'.repeat(9)}…`);
   });
 });
 
@@ -158,16 +152,18 @@ describe('forgejo_issue_comments', () => {
     { user: { login: 'carol' }, created_at: '2026-06-03T10:00:00Z', body: 'third' },
   ];
 
-  it('formats one line per comment, newest N', () => {
+  it('formats each comment with its full text, newest N', () => {
     expect(formatForgejoIssueComments(COMMENTS, 5, 2)).toBe(
       [
         'FORGEJO COMMENTS — #5 — last 2 of 3',
         '',
-        '  2026-06-02 bob: second',
-        '  2026-06-03 carol: third',
+        '  2026-06-02 bob:',
+        '    second',
+        '  2026-06-03 carol:',
+        '    third',
       ].join('\n')
     );
-    expect(formatForgejoIssueComments(COMMENTS, 5, 10)).toContain('alice: first (+1 lines)');
+    expect(formatForgejoIssueComments(COMMENTS, 5, 10)).toContain('  2026-06-01 alice:\n    first\n    more');
     expect(formatForgejoIssueComments([], 5, 10)).toBe('FORGEJO COMMENTS — #5 — none');
   });
 

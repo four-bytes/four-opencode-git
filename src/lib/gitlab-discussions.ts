@@ -8,8 +8,8 @@
  * from the configured host entry and is never sent anywhere else.
  */
 
-import { isBotLogin, THREAD_BODY_CAP } from './gh-reviews';
-import { summarizeBody } from './forgejo-utils';
+import { formatCommentBlock } from './comment-text';
+import { isBotLogin } from './gh-reviews';
 import { getGitLabConfig, gitlabApi, type GitLabConfig } from './gitlab-utils';
 
 /** Pages of 100 discussions; a MR with more than this is reported as truncated. */
@@ -25,8 +25,8 @@ export interface GitlabThreadView {
   /** Author username of the first note. */
   author: string;
   bot: boolean;
-  /** First note body, truncated to `THREAD_BODY_CAP` characters. */
-  body: string;
+  /** Every non-system note of the discussion, oldest first, full text (#128: never truncated). */
+  notes: { id: string; author: string; createdAt: string; body: string }[];
   /** Ids of the non-system notes, oldest first. */
   noteIds: string[];
 }
@@ -46,11 +46,6 @@ interface Note {
 /** `group/project` or an already encoded id → the form the API path needs. */
 export function gitlabProjectPath(project: string): string {
   return project.includes('/') ? encodeURIComponent(project) : project;
-}
-
-function capBody(body: string, max = THREAD_BODY_CAP): string {
-  const normalized = body.replace(/\r\n/g, '\n').trim();
-  return normalized.length > max ? `${normalized.slice(0, max - 1)}…` : normalized;
 }
 
 function toNote(raw: any): Note | null {
@@ -100,7 +95,7 @@ export function mapGitlabThreads(discussions: unknown): GitlabThreadView[] {
         isResolved: resolvable.length > 0 && resolvable.every((n) => n.resolved),
         author: first.author,
         bot: first.bot,
-        body: capBody(first.body),
+        notes: d.notes.map((n) => ({ id: n.id, author: n.author, createdAt: n.createdAt, body: n.body })),
         noteIds: d.notes.map((n) => n.id),
       };
     });
@@ -126,7 +121,7 @@ export function formatGitlabThreadLine(threads: GitlabThreadView[]): string {
 const day = (iso: string) => (iso ? iso.slice(0, 10) : '????-??-??');
 
 /**
- * Pure: all non-system notes in time order, one line each, newest `limit`.
+ * Pure: all non-system notes in time order, each with its full text (#128), newest `limit`.
  * Notes inside an unresolved human thread are marked `OPEN`, inside a resolved one `resolved`.
  */
 export function formatGitlabMrComments(iid: number, discussions: unknown, limit: number, truncated = false): string {
@@ -142,7 +137,7 @@ export function formatGitlabMrComments(iid: number, discussions: unknown, limit:
       const loc = n.path || inThread ? ` ${mark}${where(n)}` : '';
       entries.push({
         at: n.createdAt,
-        line: `  ${day(n.createdAt)} ${n.author}${n.bot ? ' (bot)' : ''}${loc}: ${summarizeBody(n.body)}`,
+        line: formatCommentBlock(`  ${day(n.createdAt)} ${n.author}${n.bot ? ' (bot)' : ''}${loc}`, n.body),
       });
     }
   }
@@ -158,7 +153,7 @@ export function formatGitlabMrComments(iid: number, discussions: unknown, limit:
   ].join('\n');
 }
 
-/** Pure: one line per thread, same fields as `formatGhThreads`. */
+/** Pure: one header line per thread, same fields as `formatGhThreads`, then every note in full. */
 export function formatGitlabThreads(
   iid: number,
   threads: GitlabThreadView[],
@@ -174,9 +169,12 @@ export function formatGitlabThreads(
   if (threads.length === 0) return `${header}\n${hiddenResolved > 0 ? '' : '  none'}`.trimEnd();
 
   const lines = threads.map((t) => {
-    const body = t.body ? `: ${t.body.split('\n')[0]}` : '';
     const bot = t.bot ? ' (bot)' : '';
-    return `  ${t.id} [${t.isResolved ? 'resolved' : 'open'}] ${where(t)} @${t.author}${bot}${body} (${t.noteIds.length} comment(s); reply target ${t.id})`;
+    const notes = t.notes.map((n) => formatCommentBlock(`    ${day(n.createdAt)} @${n.author} (${n.id})`, n.body, '      '));
+    return [
+      `  ${t.id} [${t.isResolved ? 'resolved' : 'open'}] ${where(t)} @${t.author}${bot} (${t.noteIds.length} comment(s); reply target ${t.id})`,
+      ...notes,
+    ].join('\n');
   });
 
   return [header, ...lines].join('\n');

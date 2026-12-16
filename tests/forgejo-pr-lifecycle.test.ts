@@ -330,9 +330,12 @@ describe('forgejo_pr_comments', () => {
             'FORGEJO PR !20 — 3 comment(s)',
             '  threads   1 open human thread(s) (x.ts:9) — resolve in the Forgejo UI · changes requested by bob',
             '',
-            '  2026-06-01 alice: looks good',
-            '  2026-06-02 bob REQUEST_CHANGES: see inline',
-            '  2026-06-02 bob OPEN x.ts:9: why?',
+            '  2026-06-01 alice:',
+            '    looks good',
+            '  2026-06-02 bob REQUEST_CHANGES:',
+            '    see inline',
+            '  2026-06-02 bob OPEN x.ts:9:',
+            '    why?',
           ].join('\n')
         );
       }

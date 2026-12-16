@@ -45,7 +45,10 @@ describe('mapGitlabThreads', () => {
       isResolved: false,
       author: 'reviewer',
       bot: false,
-      body: 'This query runs inside the loop.\nPlease hoist it.',
+      notes: [
+        { id: '1126', author: 'reviewer', createdAt: '2026-12-15T10:00:00.000Z', body: 'This query runs inside the loop.\nPlease hoist it.' },
+        { id: '1127', author: 'dev', createdAt: open!.notes[1]!.createdAt, body: 'Will do.' },
+      ],
       noteIds: ['1126', '1127'],
     });
   });
@@ -67,14 +70,21 @@ describe('mapGitlabThreads', () => {
 });
 
 describe('formatGitlabThreads', () => {
-  it('prints id, state, path:line, author, first line, count and reply target', () => {
+  it('prints id, state, path:line, author, count, reply target and every note in full', () => {
     const all = mapGitlabThreads(ALL_DISCUSSIONS);
     const open = all.filter((t) => !t.isResolved);
     const out = formatGitlabThreads(5, open, all.length - open.length);
     expect(out.split('\n')).toEqual([
       'GITLAB MR !5 — 2 open review thread(s) (1 resolved hidden; include_resolved=true to show)',
-      `  ${INLINE_OPEN.id} [open] src/Service/Foo.php:42 @reviewer: This query runs inside the loop. (2 comment(s); reply target ${INLINE_OPEN.id})`,
-      `  ${BOT_THREAD.id} [open] src/a.ts:3 @review_bot (bot): Consider a constant here. (1 comment(s); reply target ${BOT_THREAD.id})`,
+      `  ${INLINE_OPEN.id} [open] src/Service/Foo.php:42 @reviewer (2 comment(s); reply target ${INLINE_OPEN.id})`,
+      '    2026-12-15 @reviewer (1126):',
+      '      This query runs inside the loop.',
+      '      Please hoist it.',
+      '    2026-12-15 @dev (1127):',
+      '      Will do.',
+      `  ${BOT_THREAD.id} [open] src/a.ts:3 @review_bot (bot) (1 comment(s); reply target ${BOT_THREAD.id})`,
+      '    2026-12-15 @review_bot (1131):',
+      '      Consider a constant here.',
     ]);
   });
 
@@ -90,11 +100,17 @@ describe('formatGitlabMrComments', () => {
       'GITLAB MR !5 — 5 comment(s)',
       '  threads   1 open human thread(s) (src/Service/Foo.php:42) — resolve with forge_pr_resolve_thread or in the GitLab UI',
       '',
-      '  2026-12-15 reviewer resolved README.md:7: Typo in the comment.',
-      '  2026-12-15 reviewer: Looks good overall.',
-      '  2026-12-15 reviewer OPEN src/Service/Foo.php:42: This query runs inside the loop. (+1 lines)',
-      '  2026-12-15 dev OPEN src/Service/Foo.php:42: Will do.',
-      '  2026-12-15 review_bot (bot) src/a.ts:3: Consider a constant here.',
+      '  2026-12-15 reviewer resolved README.md:7:',
+      '    Typo in the comment.',
+      '  2026-12-15 reviewer:',
+      '    Looks good overall.',
+      '  2026-12-15 reviewer OPEN src/Service/Foo.php:42:',
+      '    This query runs inside the loop.',
+      '    Please hoist it.',
+      '  2026-12-15 dev OPEN src/Service/Foo.php:42:',
+      '    Will do.',
+      '  2026-12-15 review_bot (bot) src/a.ts:3:',
+      '    Consider a constant here.',
     ]);
     expect(out).not.toContain('added 1 commit');
   });

@@ -3,7 +3,7 @@
 ## Pointer
 - Meta-repo: `~/four-opencode-plugins/`
 - Repo: `four-bytes/four-opencode-git`
-- Package: `@four-bytes/four-opencode-git` v0.13.0
+- Package: `@four-bytes/four-opencode-git` v0.14.0
 - Build: `bun run build` → `dist/four-opencode-git.js`
 - Test: `bun test`
 
@@ -62,6 +62,12 @@ returns `No issue backend for <host>.` as a plain string.
 - `gh_release_info` — structured release metadata
 - `gh_bot_review` — parse AI bot reviews (CodeRabbit, cubic-dev)
 
+### Comment texts are never truncated (#128)
+Every tool that reads comments (issue comments, PR/MR comments, review threads, on all backends)
+prints each comment in full through `src/lib/comment-text.ts` `formatCommentBlock`. Limits only by
+entry count (`limit`) and marked pagination caps, never by text length. Do not add a char cap or a
+first-line summary back.
+
 ### GitLab MR discussions (#126)
 `forge_pr_comments`, `forge_pr_threads`, `forge_pr_reply_thread`, `forge_pr_resolve_thread` and the
 review lines of `forge_pr_status` route GitLab to `src/lib/gitlab-discussions.ts`
@@ -80,7 +86,7 @@ redirects). System notes are dropped; the discussion id is the thread handle.
 - `forgejo_issue_view` — issue detail, full body, comment count
 - `forgejo_issue_create` — create issue with labels in one call; unknown label → nothing created
 - `forgejo_issue_comment` — comment on issue/PR (API body argument, no shell)
-- `forgejo_issue_comments` — comments one line each, newest N
+- `forgejo_issue_comments` — comments with full text, newest N
 - `forgejo_issue_close` — close issue with optional API-posted comment + linked-PR (zombie) check
 - `forgejo_pr_create` — open PR (head = current branch, base = default branch)
 - `forgejo_pr_status` — PR state + mergeability + open human threads; resolves `closed` + not-merged into `merged_via git-squash` via git

@@ -2,11 +2,11 @@
 // Copyright (c) 2025-2026 Four Bytes
 
 import { tool } from '@opencode-ai/plugin';
+import { formatCommentBlock } from '../lib/comment-text';
 import {
   forgejoApi,
   getForgejoConfig,
   getForgejoRepo,
-  summarizeBody,
 } from '../lib/forgejo-utils';
 import { logDebugEvent } from '../lib/debug-logger';
 
@@ -15,8 +15,8 @@ import { logDebugEvent } from '../lib/debug-logger';
 // ────────────────────────────────────────────────────────────────
 
 /**
- * One line per comment, newest `limit` in chronological order:
- * `  2026-06-10 alice: first line… (+3 lines)`. Pure — exported for testing.
+ * Newest `limit` comments in chronological order, each as `  2026-06-10 alice:`
+ * followed by its full body indented below (#128: never truncated). Pure — exported for testing.
  */
 export function formatForgejoIssueComments(raw: unknown, issue: number, limit: number): string {
   const all = Array.isArray(raw) ? raw : [];
@@ -31,7 +31,7 @@ export function formatForgejoIssueComments(raw: unknown, issue: number, limit: n
   const lines = shown.map((c: any) => {
     const date = typeof c.created_at === 'string' ? c.created_at.slice(0, 10) : '????-??-??';
     const author = c.user?.login ?? 'unknown';
-    return `  ${date} ${author}: ${summarizeBody(typeof c.body === 'string' ? c.body : '')}`;
+    return formatCommentBlock(`  ${date} ${author}`, typeof c.body === 'string' ? c.body : '');
   });
 
   return [header, '', ...lines].join('\n');
@@ -52,7 +52,7 @@ export async function listForgejoIssueComments(repo: string, issueNum: number, l
 
 export const forgejoIssueCommentsTool = tool({
   description:
-    'Read the comments on a Forgejo issue or PR: one line per comment (date, author, first line of the body), newest N. Use forgejo_issue_view for the issue itself.',
+    'Read the comments on a Forgejo issue or PR: each comment as a date/author line followed by its full text (never truncated), newest N. Use forgejo_issue_view for the issue itself.',
 
   args: {
     issue: tool.schema.number().describe('Issue or PR number'),

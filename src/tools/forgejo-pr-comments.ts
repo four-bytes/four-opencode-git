@@ -2,7 +2,8 @@
 // Copyright (c) 2025-2026 Four Bytes
 
 import { tool } from '@opencode-ai/plugin';
-import { forgejoApi, getForgejoConfig, getForgejoRepo, summarizeBody } from '../lib/forgejo-utils';
+import { forgejoApi, getForgejoConfig, getForgejoRepo } from '../lib/forgejo-utils';
+import { formatCommentBlock } from '../lib/comment-text';
 import {
   fetchReviewSummary,
   formatReviewLine,
@@ -20,7 +21,7 @@ const day = (iso: string) => (iso ? iso.slice(0, 10) : '????-??-??');
 
 /**
  * Conversation comments, review verdicts and inline review comments, merged in
- * time order, one line each. Open human inline comments are marked `OPEN`.
+ * time order, each with its full text (#128). Open human inline comments are marked `OPEN`.
  * Pure — exported for testing.
  */
 export function formatForgejoPrComments(
@@ -36,17 +37,16 @@ export function formatForgejoPrComments(
     const bot = isBotLogin(author) ? ' (bot)' : '';
     entries.push({
       at: (c as any)?.created_at ?? '',
-      line: `  ${day((c as any)?.created_at ?? '')} ${author}${bot}: ${summarizeBody((c as any)?.body ?? '')}`,
+      line: formatCommentBlock(`  ${day((c as any)?.created_at ?? '')} ${author}${bot}`, (c as any)?.body ?? ''),
     });
   }
 
   for (const r of summary.reviews) {
     if (r.state === 'PENDING') continue;
     const flags = [r.bot ? 'bot' : '', r.active ? '' : 'dismissed/stale'].filter(Boolean).join(', ');
-    const body = r.body.trim() ? `: ${summarizeBody(r.body)}` : '';
     entries.push({
       at: r.submittedAt,
-      line: `  ${day(r.submittedAt)} ${r.author} ${r.state}${flags ? ` (${flags})` : ''}${body}`,
+      line: formatCommentBlock(`  ${day(r.submittedAt)} ${r.author} ${r.state}${flags ? ` (${flags})` : ''}`, r.body),
     });
   }
 
@@ -58,7 +58,7 @@ export function formatForgejoPrComments(
     const mark = open.has(key) ? 'OPEN ' : resolved.has(key) ? 'resolved ' : '';
     entries.push({
       at: c.createdAt,
-      line: `  ${day(c.createdAt)} ${c.author}${c.bot ? ' (bot)' : ''} ${mark}${where}: ${summarizeBody(c.body)}`,
+      line: formatCommentBlock(`  ${day(c.createdAt)} ${c.author}${c.bot ? ' (bot)' : ''} ${mark}${where}`, c.body),
     });
   }
 
@@ -109,7 +109,7 @@ export async function getForgejoPrComments(
 
 export const forgejoPrCommentsTool = tool({
   description:
-    'Read a Forgejo PR\'s conversation, review verdicts and inline review comments — one line each, time-ordered — and report open human threads (unresolved inline conversations or requested changes by someone other than the author). An open human thread blocks forgejo_pr_merge; bot findings never do. A reply does not resolve a thread — it is resolved in the Forgejo UI.',
+    'Read a Forgejo PR\'s conversation, review verdicts and inline review comments — time-ordered, each with its full text (never truncated) — and report open human threads (unresolved inline conversations or requested changes by someone other than the author). An open human thread blocks forgejo_pr_merge; bot findings never do. A reply does not resolve a thread — it is resolved in the Forgejo UI.',
 
   args: {
     pr: tool.schema.number().describe('PR number'),

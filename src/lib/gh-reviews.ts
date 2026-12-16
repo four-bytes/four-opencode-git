@@ -2,6 +2,7 @@
 // Copyright (c) 2025-2026 Four Bytes
 
 import { runGh } from './gh-utils';
+import { formatCommentBlock } from './comment-text';
 
 /**
  * Review state of a GitHub PR, shaped for the merge rule "an open human thread
@@ -55,6 +56,11 @@ export interface GhReviewSummary {
   openHumanThreads: GhThread[];
   /** Humans whose latest active review is CHANGES_REQUESTED. */
   changesRequestedBy: string[];
+  /**
+   * The GraphQL read hit a count cap: more than 100 threads, or a thread with more
+   * than 100 comments (`totalCount` above the nodes returned). Printed, never silent (#128).
+   */
+  truncated: boolean;
 }
 
 /** `coderabbitai[bot]`, `renovate-bot`, `ci_bot`, `bot` — login-based heuristic (`abbot` is human). */
@@ -67,7 +73,8 @@ export function isBotLogin(login: string): boolean {
 export function summarizeGhReviews(
   rawReviews: unknown,
   rawThreads: unknown,
-  prAuthor: string
+  prAuthor: string,
+  totalThreads?: number
 ): GhReviewSummary {
   const reviews: GhReview[] = (Array.isArray(rawReviews) ? rawReviews : []).map((r: any) => {
     const author = r?.user?.login ?? 'unknown';
@@ -131,11 +138,29 @@ export function summarizeGhReviews(
     .filter((r) => r.state === 'CHANGES_REQUESTED')
     .map((r) => r.author);
 
-  return { reviews, threads, openHumanThreads, changesRequestedBy };
+  const nodes: any[] = Array.isArray(rawThreads) ? rawThreads : [];
+  const truncated =
+    (typeof totalThreads === 'number' && totalThreads > nodes.length) ||
+    nodes.some((t: any) => commentTotal(t) > (Array.isArray(t?.comments?.nodes) ? t.comments.nodes.length : 0));
+
+  return { reviews, threads, openHumanThreads, changesRequestedBy, truncated };
+}
+
+/** `comments.totalCount` of a raw thread, falling back to the nodes read. */
+function commentTotal(t: any): number {
+  const read = Array.isArray(t?.comments?.nodes) ? t.comments.nodes.length : 0;
+  return typeof t?.comments?.totalCount === 'number' ? t.comments.totalCount : read;
 }
 
 /** One line for status/merge output, e.g. `2 open human thread(s) · changes requested by bob`. */
 export function formatGhReviewLine(summary: GhReviewSummary): string {
+  const line = formatGhReviewVerdict(summary);
+  return summary.truncated
+    ? `${line} · review threads truncated (first 100 threads / 100 comments per thread read)`
+    : line;
+}
+
+function formatGhReviewVerdict(summary: GhReviewSummary): string {
   const parts: string[] = [];
   if (summary.openHumanThreads.length > 0) {
     const where = summary.openHumanThreads
@@ -182,8 +207,9 @@ const REVIEW_THREADS_QUERY = `query($owner: String!, $name: String!, $pr: Int!) 
   repository(owner: $owner, name: $name) {
     pullRequest(number: $pr) {
       reviewThreads(first: 100) {
+        totalCount
         nodes { isResolved isOutdated path line
-          comments(first: 100) { nodes { author { login } body path line createdAt } } }
+          comments(first: 100) { totalCount nodes { author { login } body path line createdAt } } }
       }
     }
   }
@@ -193,12 +219,15 @@ const REVIEW_THREADS_QUERY = `query($owner: String!, $name: String!, $pr: Int!) 
 // Thread inspection / resolution / reply (four-bytes/four-opencode-git#96)
 // ────────────────────────────────────────────────────────────────
 
-/**
- * Cap for a thread's first comment body in `forge_pr_threads` output. GraphQL
- * bodies are unbounded; a resolved-thread list of long bot comments would flood
- * the model's context for no benefit.
- */
-export const THREAD_BODY_CAP = 300;
+
+/** One comment of a review thread, full text. */
+export interface GhThreadComment {
+  /** REST `databaseId` as string, `''` when GitHub returned none. */
+  id: string;
+  author: string;
+  createdAt: string;
+  body: string;
+}
 
 /** One review thread as `forge_pr_threads` documents it. */
 export interface GhReviewThreadView {
@@ -211,8 +240,10 @@ export interface GhReviewThreadView {
   isCollapsed: boolean;
   /** Author of the first comment. */
   author: string;
-  /** First comment body, truncated to `THREAD_BODY_CAP` characters. */
-  body: string;
+  /** Every comment of the thread, oldest first, with its full text (#128: never truncated). */
+  comments: GhThreadComment[];
+  /** `comments.totalCount`; above `comments.length` when the 100-comment cap cut the thread. */
+  commentTotal: number;
   /**
    * The only id `forge_pr_reply_thread` accepts: the **first** comment of the
    * thread (REST `databaseId`). The GitHub replies API rejects a reply to a
@@ -232,9 +263,10 @@ export const GH_THREADS_QUERY = `query($owner: String!, $name: String!, $pr: Int
   repository(owner: $owner, name: $name) {
     pullRequest(number: $pr) {
       reviewThreads(first: 100) {
+        totalCount
         nodes {
           id isResolved isOutdated isCollapsed path line
-          comments(first: 100) { nodes { id databaseId author { login } body } }
+          comments(first: 100) { totalCount nodes { id databaseId author { login } body createdAt } }
         }
       }
     }
@@ -247,11 +279,6 @@ export const GH_RESOLVE_THREAD_MUTATION = `mutation($threadId: ID!) {
     thread { id isResolved }
   }
 }`;
-
-function capBody(body: string, max = THREAD_BODY_CAP): string {
-  const normalized = body.replace(/\r\n/g, '\n').trim();
-  return normalized.length > max ? `${normalized.slice(0, max - 1)}…` : normalized;
-}
 
 /** Pure: raw GraphQL `reviewThreads.nodes` → the documented thread shape. */
 export function mapGhThreads(rawThreads: unknown): GhReviewThreadView[] {
@@ -270,7 +297,13 @@ export function mapGhThreads(rawThreads: unknown): GhReviewThreadView[] {
       isOutdated: t?.isOutdated === true,
       isCollapsed: t?.isCollapsed === true,
       author: typeof first?.author?.login === 'string' ? first.author.login : 'unknown',
-      body: capBody(typeof first?.body === 'string' ? first.body : ''),
+      comments: comments.map((c: any) => ({
+        id: typeof c?.databaseId === 'number' ? String(c.databaseId) : '',
+        author: typeof c?.author?.login === 'string' ? c.author.login : 'unknown',
+        createdAt: typeof c?.createdAt === 'string' ? c.createdAt : '',
+        body: typeof c?.body === 'string' ? c.body : '',
+      })),
+      commentTotal: commentTotal(t),
       replyTargetId: commentIds[0] ?? null,
       commentIds,
     };
@@ -326,7 +359,7 @@ export async function listGhReviewThreads(
   pr: number,
   includeResolved: boolean,
   cwd: string
-): Promise<{ threads: GhReviewThreadView[]; hiddenResolved: number }> {
+): Promise<{ threads: GhReviewThreadView[]; hiddenResolved: number; totalThreads: number }> {
   const [owner, name] = splitRepo(repo);
 
   const data = await runGraphql(
@@ -339,19 +372,33 @@ export async function listGhReviewThreads(
 
   const all = mapGhThreads(nodes);
   const threads = includeResolved ? all : all.filter((t) => !t.isResolved);
-  return { threads, hiddenResolved: all.length - threads.length };
+  const total = data?.repository?.pullRequest?.reviewThreads?.totalCount;
+  return {
+    threads,
+    hiddenResolved: all.length - threads.length,
+    totalThreads: typeof total === 'number' ? total : nodes.length,
+  };
 }
 
-/** One line per thread; the id is printed so it can be passed to the resolver. */
+/**
+ * One header line per thread (id, state, path:line, first author, comment count,
+ * reply target), followed by every comment of the thread in full (#128).
+ */
 export function formatGhThreads(
   pr: number,
   threads: GhReviewThreadView[],
-  hiddenResolved: number
+  hiddenResolved: number,
+  totalThreads?: number
 ): string {
+  const read = threads.length + hiddenResolved;
+  const cut =
+    typeof totalThreads === 'number' && totalThreads > read
+      ? ` (thread list truncated: first ${read} of ${totalThreads} read)`
+      : '';
   const header =
     hiddenResolved > 0
-      ? `GH PR #${pr} — ${threads.length} open review thread(s) (${hiddenResolved} resolved hidden; include_resolved=true to show)`
-      : `GH PR #${pr} — ${threads.length} review thread(s)`;
+      ? `GH PR #${pr} — ${threads.length} open review thread(s) (${hiddenResolved} resolved hidden; include_resolved=true to show)${cut}`
+      : `GH PR #${pr} — ${threads.length} review thread(s)${cut}`;
 
   if (threads.length === 0) return `${header}\n${hiddenResolved > 0 ? '' : '  none'}`.trimEnd();
 
@@ -362,12 +409,18 @@ export function formatGhThreads(
       ...(t.isOutdated ? ['outdated'] : []),
       ...(t.isCollapsed ? ['collapsed'] : []),
     ].join(', ');
-    const body = t.body ? `: ${t.body.split('\n')[0]}` : '';
     const ids =
       t.replyTargetId != null
         ? `; reply target ${t.replyTargetId} (first)${t.commentIds.length > 1 ? `; all ids ${t.commentIds.join(', ')}` : ''}`
         : '';
-    return `  ${t.id} [${flags}] ${where} @${t.author}${body} (${t.commentIds.length} comment(s)${ids})`;
+    const comments = t.comments.map((c) =>
+      formatCommentBlock(`    ${c.createdAt ? c.createdAt.slice(0, 10) : '????-??-??'} @${c.author}${c.id ? ` (${c.id})` : ''}`, c.body, '      ')
+    );
+    const more =
+      t.commentTotal > t.comments.length
+        ? [`    [comments truncated: first ${t.comments.length} of ${t.commentTotal} read]`]
+        : [];
+    return [`  ${t.id} [${flags}] ${where} @${t.author} (${t.commentIds.length} comment(s)${ids})`, ...comments, ...more].join('\n');
   });
 
   return [header, ...lines].join('\n');
@@ -455,6 +508,7 @@ export async function fetchGhReviewSummary(
   if (reviews === null) return null;
 
   let threads: unknown;
+  let totalThreads: number | undefined;
   try {
     const out = await runGh(
       [
@@ -474,9 +528,11 @@ export async function fetchGhReviewSummary(
     const parsed = JSON.parse(out) as any;
     threads = parsed?.data?.repository?.pullRequest?.reviewThreads?.nodes;
     if (!Array.isArray(threads)) return null;
+    const total = parsed?.data?.repository?.pullRequest?.reviewThreads?.totalCount;
+    totalThreads = typeof total === 'number' ? total : undefined;
   } catch {
     return null;
   }
 
-  return summarizeGhReviews(reviews, threads, prAuthor);
+  return summarizeGhReviews(reviews, threads, prAuthor, totalThreads);
 }
