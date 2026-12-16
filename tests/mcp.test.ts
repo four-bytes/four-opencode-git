@@ -128,7 +128,7 @@ describe('mcp server over an in-memory transport', () => {
       expect(names).toContain('git_status');
       expect(names).toContain('git_diff');
       expect(names).toContain('forge_pr_threads');
-      expect(names.length).toBe(16);
+      expect(names.length).toBe(18);
       expect(conn.built.skipped.length).toBe(19);
 
       // Absent from tools/list, not merely rejected at call time.
@@ -221,7 +221,7 @@ describe('mcp server over an in-memory transport', () => {
       const { tools } = await conn.client.listTools();
       const names = tools.map((tool) => tool.name);
 
-      expect(names.length).toBe(35);
+      expect(names.length).toBe(37);
       expect(names).toContain('forge_issue_create');
       expect(names).toContain('gh_pr_comment');
       expect(names).toContain('forge_pr_resolve_thread');

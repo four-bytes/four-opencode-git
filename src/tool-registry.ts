@@ -55,6 +55,8 @@ import { forgeLabelRemoveTool } from './tools/forge-label-remove';
 import { forgeReactionAddTool } from './tools/forge-reaction-add';
 import { forgeReactionListTool } from './tools/forge-reaction-list';
 import { forgeWorkflowDispatchTool } from './tools/forge-workflow-dispatch';
+import { forgeCiRunsTool } from './tools/forge-ci-runs';
+import { forgeCiLogTool } from './tools/forge-ci-log';
 import { forgejoIssueListTool } from './tools/forgejo-issue-list';
 import { forgejoIssueViewTool } from './tools/forgejo-issue-view';
 import { forgejoIssueCloseTool } from './tools/forgejo-issue-close';
@@ -111,6 +113,8 @@ export function buildToolMap(legacyEnabled: boolean): Record<string, ToolDefinit
     forge_reaction_add: forgeReactionAddTool,
     forge_reaction_list: forgeReactionListTool,
     forge_workflow_dispatch: forgeWorkflowDispatchTool,
+    forge_ci_runs: forgeCiRunsTool,
+    forge_ci_log: forgeCiLogTool,
 
     // ── Always on: provider-specific tools with no forge_* equivalent ──
     gh_bot_review: ghBotReviewTool,

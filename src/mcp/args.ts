@@ -99,7 +99,7 @@ function fileSystemErrorCode(error: unknown): string | undefined {
 }
 
 /**
- * `--root` is mandatory (SPIKE-s2 constraint 2): 31 of 35 tools read
+ * `--root` is mandatory (SPIKE-s2 constraint 2): 33 of 37 tools read
  * `ctx.directory` with no per-call override, so starting without a root silently
  * answers from the client's cwd — the #82 defect. Refuse to start instead.
  *

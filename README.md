@@ -43,13 +43,13 @@ argument; they receive the resolved absolute path.
 
 stdout carries JSON-RPC only in server mode; `--help` and `--list-tools` print their
 text to stdout and exit. Diagnostics go to stderr. `FOUR_GIT_LEGACY_TOOLS=1`
-also applies to the MCP entry (legacy profile: 59 tools instead of 35). Both counts
+also applies to the MCP entry (legacy profile: 61 tools instead of 37). Both counts
 are registry totals: read-only mode — the default — registers only the non-mutating
-ones (16 of 35, 28 of 59 with the legacy profile).
+ones (18 of 37, 30 of 61 with the legacy profile).
 `Tool.Result` is mapped to a single text block — `title`, `metadata` and
 `attachments` are dropped (no MCP channel for them on a call result).
 
-## Tools (35 default · 59 with legacy profile)
+## Tools (37 default · 61 with legacy profile)
 
 > **Legacy provider tools:** the provider-specific `gh_*`, `gitlab_*` and `forgejo_*` tools that
 > **duplicate** `forge_*` / `issue_list` (issue + PR create/list/view/close/comments/review/merge,
@@ -108,7 +108,7 @@ the `remote` line is omitted. Detached HEAD reports the 7-char short OID. Pass
   use it when a repo's issues live somewhere other than its forge. An unrecognised host
   returns `No issue backend for <host>.` as a plain string, not an error.
 
-### Forge-agnostic tools (21)
+### Forge-agnostic tools (23)
 
 Every `forge_*` tool detects GitHub, GitLab or Forgejo from `git remote get-url origin`;
 an optional `backend` overrides detection and `repo` overrides the detection target. Where a
@@ -154,6 +154,14 @@ backend is missing, the tool says so in one line instead of guessing.
   branch, `inputs` are string key/values. Returns the run id + link when the API returns one, else
   a link to the workflow's runs. Forgejo token needs `write:repository`; GitHub `actions: write`.
   GitLab → not supported. Mutating: only registered with `--allow-write`
+- `forge_ci_runs` — newest CI runs (GitHub Actions / Forgejo Actions), one line each: run number, id,
+  workflow, event, ref, short sha, status/conclusion, start (UTC), duration, url. Filters: `workflow`,
+  `ref`, `sha` (prefix), `event`, `status` (status or conclusion), `limit` (default 10, max 50).
+  Forgejo filters client-side over the newest 50 runs (`actions/runs`, `actions/tasks` fallback)
+- `forge_ci_log` — one run by id: run line, jobs with state (GitHub: failed steps), then the log tail
+  of the failed jobs (or `job`, else the last job): error lines first, last `tail` lines (default 80,
+  max 400), timestamps/ANSI stripped, 16 000 chars per job. Forgejo 15 serves no job logs over the
+  API — the tool then shows the job states and the run link. GitLab → not supported
 
 ### GitHub — legacy (15)
 
