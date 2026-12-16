@@ -182,7 +182,7 @@ describe('formatGhReviewLine', () => {
 });
 
 describe('formatGhPrComments', () => {
-  test('renders header, thread line and time-ordered one-line entries', () => {
+  test('renders header, thread line and time-ordered entries with full text', () => {
     const conversation = [
       {
         user: { login: 'frank' },
@@ -221,10 +221,11 @@ describe('formatGhPrComments', () => {
       '  threads   1 open human thread(s) (src/a.ts:12) — resolve in the GitHub UI · changes requested by bob'
     );
     expect(out).toContain('2026-01-01 alice APPROVED');
-    expect(out).toContain('2026-01-02 bob CHANGES_REQUESTED: Please fix (+1 lines)');
-    expect(out).toContain('2026-01-03 bob OPEN src/a.ts:12: Fix this');
-    expect(out).toContain('2026-01-04 bob resolved src/b.ts:3: Done');
-    expect(out).toContain('2026-01-05 frank: Looks good overall (+1 lines)');
+    expect(out).toContain('2026-01-02 bob CHANGES_REQUESTED:\n    Please fix\n    more detail');
+    expect(out).toContain('2026-01-03 bob OPEN src/a.ts:12:\n    Fix this');
+    expect(out).toContain('2026-01-04 bob resolved src/b.ts:3:\n    Done');
+    expect(out).toContain('2026-01-05 frank:\n    Looks good overall\n    second line');
+    expect(out).not.toContain('lines)');
     // PENDING and DISMISSED reviews are skipped entirely.
     expect(out).not.toContain('zoe');
     expect(out).not.toContain('dave');

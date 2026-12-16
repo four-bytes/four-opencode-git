@@ -2,7 +2,8 @@
 // Copyright (c) 2025-2026 Four Bytes
 
 import { tool } from '@opencode-ai/plugin';
-import { forgejoApi, getForgejoConfig, getForgejoRepo, summarizeBody } from '../lib/forgejo-utils';
+import { forgejoApi, getForgejoConfig, getForgejoRepo } from '../lib/forgejo-utils';
+import { formatCommentBlock } from '../lib/comment-text';
 import {
   fetchReviewSummary,
   formatReviewLine,
@@ -36,17 +37,16 @@ export function formatForgejoPrComments(
     const bot = isBotLogin(author) ? ' (bot)' : '';
     entries.push({
       at: (c as any)?.created_at ?? '',
-      line: `  ${day((c as any)?.created_at ?? '')} ${author}${bot}: ${summarizeBody((c as any)?.body ?? '')}`,
+      line: formatCommentBlock(`  ${day((c as any)?.created_at ?? '')} ${author}${bot}`, (c as any)?.body ?? ''),
     });
   }
 
   for (const r of summary.reviews) {
     if (r.state === 'PENDING') continue;
     const flags = [r.bot ? 'bot' : '', r.active ? '' : 'dismissed/stale'].filter(Boolean).join(', ');
-    const body = r.body.trim() ? `: ${summarizeBody(r.body)}` : '';
     entries.push({
       at: r.submittedAt,
-      line: `  ${day(r.submittedAt)} ${r.author} ${r.state}${flags ? ` (${flags})` : ''}${body}`,
+      line: formatCommentBlock(`  ${day(r.submittedAt)} ${r.author} ${r.state}${flags ? ` (${flags})` : ''}`, r.body),
     });
   }
 
@@ -58,7 +58,7 @@ export function formatForgejoPrComments(
     const mark = open.has(key) ? 'OPEN ' : resolved.has(key) ? 'resolved ' : '';
     entries.push({
       at: c.createdAt,
-      line: `  ${day(c.createdAt)} ${c.author}${c.bot ? ' (bot)' : ''} ${mark}${where}: ${summarizeBody(c.body)}`,
+      line: formatCommentBlock(`  ${day(c.createdAt)} ${c.author}${c.bot ? ' (bot)' : ''} ${mark}${where}`, c.body),
     });
   }
 

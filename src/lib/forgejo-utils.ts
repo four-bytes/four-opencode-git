@@ -367,11 +367,3 @@ export function splitLabels(value: string | undefined): string[] {
     .filter((l) => l !== '');
 }
 
-/** First line of a comment body, cut to `max` chars, plus a `(+N lines)` hint. */
-export function summarizeBody(body: string, max = 100): string {
-  const lines = body.replace(/\r\n/g, '\n').trim().split('\n');
-  let first = (lines[0] ?? '').trim();
-  if (first.length > max) first = `${first.slice(0, max - 1)}…`;
-  const rest = lines.length - 1;
-  return rest > 0 ? `${first} (+${rest} lines)` : first;
-}

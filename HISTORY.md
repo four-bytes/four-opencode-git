@@ -1,5 +1,20 @@
 # HISTORY — four-opencode-git
 
+## 0.14.0 — Comment texts are never truncated (#128)
+- Rule: comment-reading tools print every comment in full on every backend. Output is limited by
+  entry count (`limit`) and marked pagination caps only, never by text length.
+- `forge_pr_threads` (GitHub, GitLab): header line per thread as before (id, state, `path:line`,
+  first author, count, reply target), followed by **every** comment of the thread with date,
+  author, id and full text. The 300-char cap (`THREAD_BODY_CAP`) is removed; the GitHub query now
+  also reads `createdAt`. Thread views carry `comments`/`notes` instead of `body`.
+- `forge_pr_comments`, `gh_pr_comments`, `forgejo_pr_comments`, `forge_issue_comment_list`,
+  `forgejo_issue_comments`: each comment as a header line plus its full body indented below; no
+  first-line summary, no `(+N lines)`. New `src/lib/comment-text.ts` (`formatCommentBlock`);
+  `summarizeBody` and the GitHub `firstLine` copy removed.
+- Tests: `tests/comment-full-text.test.ts` (2000-char, 20-line comment and full replies on
+  GitHub, GitLab and Forgejo); tests that expected the cut updated.
+- README/AGENTS: the rule documented.
+
 ## 0.13.0 — GitLab merge request discussions in the forge_pr tools (#126)
 - `forge_pr_comments` on GitLab: all non-system notes of the MR discussions
   (`GET /projects/:id/merge_requests/:iid/discussions`, paged by 100, up to 10 pages), time-ordered,

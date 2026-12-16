@@ -19,7 +19,6 @@ mock.module('../src/lib/gh-utils', () => ({
 import {
   GH_RESOLVE_THREAD_MUTATION,
   GH_THREADS_QUERY,
-  THREAD_BODY_CAP,
   mapGhThreads,
   parseGraphqlData,
 } from '../src/lib/gh-reviews';
@@ -133,7 +132,10 @@ describe('forge_pr_threads', () => {
       isOutdated: false,
       isCollapsed: false,
       author: 'bob',
-      body: 'Fix this',
+      comments: [
+        { id: '101', author: 'bob', createdAt: '', body: 'Fix this' },
+        { id: '102', author: 'erin', createdAt: '', body: 'On it' },
+      ],
       replyTargetId: '101',
       commentIds: ['101', '102'],
     });
@@ -148,14 +150,37 @@ describe('forge_pr_threads', () => {
     });
   });
 
-  it('caps a long body and states the cap', () => {
-    const long = 'x'.repeat(THREAD_BODY_CAP + 50);
+  it('never truncates: a 2000-char, 20-line comment and every reply arrive in full (#128)', async () => {
+    const long = Array.from({ length: 20 }, (_, i) => `line ${String(i + 1).padStart(2, '0')} ${'x'.repeat(92)}`).join('\n');
+    expect(long.length).toBeGreaterThanOrEqual(2000);
     const [mapped] = mapGhThreads([
-      threadFixture({ id: 'PRRT_long', path: 'a', comments: [{ dbId: 1, login: 'bob', body: long }] }),
+      threadFixture({
+        id: 'PRRT_long',
+        path: 'a',
+        comments: [
+          { dbId: 1, login: 'bob', body: long },
+          { dbId: 2, login: 'erin', body: 'Reply one\nwith a second line' },
+        ],
+      }),
     ]);
+    expect(mapped!.comments[0]!.body).toBe(long);
 
-    expect(mapped!.body).toHaveLength(THREAD_BODY_CAP);
-    expect(mapped!.body.endsWith('…')).toBe(true);
+    runGhMock.mockImplementation(async () =>
+      threadsPayload([
+        threadFixture({
+          id: 'PRRT_long',
+          path: 'a',
+          comments: [
+            { dbId: 1, login: 'bob', body: long },
+            { dbId: 2, login: 'erin', body: 'Reply one\nwith a second line' },
+          ],
+        }),
+      ])
+    );
+    const out = await forgePrThreadsTool.execute({ pr: PR, repo: REPO, backend: 'github' }, ctx);
+    for (const line of long.split('\n')) expect(out).toContain(`      ${line}\n`);
+    expect(out).toContain('    ????-??-?? @erin (2):\n      Reply one\n      with a second line');
+    expect(out).not.toContain('…');
   });
 
   it('hides resolved threads by default and lists them with include_resolved', async () => {
@@ -163,7 +188,8 @@ describe('forge_pr_threads', () => {
 
     const openOnly = await forgePrThreadsTool.execute({ pr: PR, repo: REPO, backend: 'github' }, ctx);
     expect(openOnly).toContain('GH PR #7 — 2 open review thread(s)');
-    expect(openOnly).toContain('PRRT_open [open] src/a.ts:12 @bob: Fix this');
+    expect(openOnly).toContain('PRRT_open [open] src/a.ts:12 @bob (2 comment(s)');
+    expect(openOnly).toContain('@bob (101):\n      Fix this\n    ????-??-?? @erin (102):\n      On it');
     expect(openOnly).toContain('PRRT_outdated [open, outdated, collapsed] src/c.ts');
     expect(openOnly).toContain('1 resolved hidden');
     expect(openOnly).not.toContain('PRRT_resolved');

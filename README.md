@@ -114,6 +114,10 @@ Every `forge_*` tool detects GitHub, GitLab or Forgejo from `git remote get-url 
 an optional `backend` overrides detection and `repo` overrides the detection target. Where a
 backend is missing, the tool says so in one line instead of guessing.
 
+**Comment texts are never truncated (#128).** Every comment-reading tool prints each comment in
+full: a header line, then the body indented below. Output is limited only by the number of
+entries (`limit`) and the pagination caps, which are marked when they cut; never by text length.
+
 - `forge_issue_close` — close an issue with an optional comment; GitHub reports zombie issues
   (merged PR, issue still open), Forgejo reports whether a merged PR references the issue.
   GitLab → `not supported yet`
@@ -123,16 +127,16 @@ backend is missing, the tool says so in one line instead of guessing.
   and assignees stay. GitHub `gh api PATCH`, Forgejo `PATCH /issues/{n}`, GitLab `PUT /issues/{iid}`
   (`description`). Mutating: only registered with `--allow-write`
 - `forge_issue_get` — read one issue: state, labels, full body, comment count
-- `forge_issue_comment_list` — comments one line each (date, author, first line), newest N
+- `forge_issue_comment_list` — comments with their full text (date/author line, body indented below), newest N
 - `forge_issue_comment_create` — post a comment; text is a tool argument sent as JSON, no shell
 - `forge_pr_create` — create a PR (GitHub/Forgejo) or MR (GitLab)
 - `forge_pr_status` — PR/MR state, mergeability and open human review threads; GitLab also
   reports `blocking_discussions_resolved`, reviewers and approvals
-- `forge_pr_comments` — conversation, review verdicts and inline comments, one line each;
-  marks open human threads. GitLab reads the MR discussions (system notes filtered)
+- `forge_pr_comments` — conversation, review verdicts and inline comments, each with its full
+  text; marks open human threads. GitLab reads the MR discussions (system notes filtered)
 - `forge_pr_threads` — inline review threads with the thread id needed to resolve them:
-  state (open/resolved/outdated/collapsed), `path:line`, first author, first comment
-  (capped at 300 chars) and the reply target (the first comment id); resolved threads
+  state (open/resolved/outdated/collapsed), `path:line`, first author and the reply target
+  (the first comment id), then every comment of the thread with author, date and full text; resolved threads
   hidden unless `include_resolved` is set. Capped at `first: 100` threads and 100
   comments per thread with no cursor following, so a very busy PR may omit threads.
   GitLab: resolvable MR discussions (up to 10 pages of 100); the discussion id is both the
@@ -176,7 +180,7 @@ backend is missing, the tool says so in one line instead of guessing.
 - `gh_pr_create`, `gh_pr_comment`, `gh_pr_review`, `gh_pr_status`
 - `gh_issue_list`, `gh_issue_close` (zombie detection)
 - `gh_issue_create` — create an issue; validates labels/assignees first, any unknown one aborts before the single POST
-- `gh_pr_comments` — conversation, review verdicts and inline comments (GraphQL `reviewThreads`), one line each; marks open human threads
+- `gh_pr_comments` — conversation, review verdicts and inline comments (GraphQL `reviewThreads`), each with its full text; marks open human threads
 - `gh_branch_cleanup` (dry_run first), `gh_release_info`, `gh_bot_review`
 - `gh_issue_view` — issue detail: state, labels, full body, comment count
 - `gh_issue_edit` — edit an issue title/body (duplicate of `forge_issue_edit`)
@@ -202,15 +206,15 @@ read back reliably.
 - `forgejo_issue_create` — create an issue **with labels in one call**; label names are resolved
   to ids first (repo + org labels) and an unknown label aborts before anything is created
 - `forgejo_issue_comment` — comment on an issue or PR; text is a tool argument, no shell
-- `forgejo_issue_comments` — read comments, one line each (date, author, first line), newest N
+- `forgejo_issue_comments` — read comments with their full text, newest N
 - `forgejo_issue_close` — close an issue with an optional comment; reports whether a merged PR
   references it (`Closes #N` in the body or `#N` in the title)
 - `forgejo_pr_create` — open a PR; `head` defaults to the current branch, `base` to the repo
   default branch
 - `forgejo_pr_status` — PR state, mergeability and open human review threads; resolves
   `closed + merged_via git-squash` for PRs merged outside the forge by checking git
-- `forgejo_pr_comments` — conversation, review verdicts and inline comments, one line each;
-  marks open human threads
+- `forgejo_pr_comments` — conversation, review verdicts and inline comments, each with its
+  full text; marks open human threads
 - `forgejo_pr_merge` — merge through the API (default: squash + delete the remote branch).
   Refuses a closed / conflicted PR, an unresolved human review thread, or requested changes —
   bot findings never block. A thread counts as open until it is **resolved** in the Forgejo UI;

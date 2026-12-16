@@ -5,7 +5,7 @@ import { tool } from '@opencode-ai/plugin';
 import { resolveForgeContext, type Backend } from '../lib/forge-resolver';
 import { runGh } from '../lib/gh-utils';
 import { listForgejoIssueComments } from './forgejo-issue-comments';
-import { summarizeBody } from '../lib/forgejo-utils';
+import { formatCommentBlock } from '../lib/comment-text';
 import { logDebugEvent } from '../lib/debug-logger';
 
 /** One line per GitHub comment. Pure — exported for testing. */
@@ -20,7 +20,7 @@ export function formatGhIssueComments(raw: unknown, issue: number, limit: number
   const lines = shown.map((c: any) => {
     const date = typeof c.created_at === 'string' ? c.created_at.slice(0, 10) : '????-??-??';
     const author = c.user?.login ?? 'unknown';
-    return `  ${date} ${author}: ${summarizeBody(typeof c.body === 'string' ? c.body : '')}`;
+    return formatCommentBlock(`  ${date} ${author}`, typeof c.body === 'string' ? c.body : '');
   });
   return [header, '', ...lines].join('\n');
 }
@@ -48,7 +48,7 @@ async function listGhIssueComments(repo: string, issueNum: number, limit: number
 
 export const forgeIssueCommentListTool = tool({
   description:
-    'Read the comments on an issue (or PR) of the current repo regardless of forge. Detects GitHub/Forgejo from the origin remote (override with `backend`); one line per comment (date, author, first line), newest N.',
+    'Read the comments on an issue (or PR) of the current repo regardless of forge. Detects GitHub/Forgejo from the origin remote (override with `backend`); each comment as a date/author line followed by its full text (never truncated), newest N.',
   args: {
     issue: tool.schema.number().describe('Issue or PR number'),
     limit: tool.schema.number().optional().describe('How many of the most recent comments to show (default: 10)'),

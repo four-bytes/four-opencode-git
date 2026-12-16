@@ -2,6 +2,7 @@
 // Copyright (c) 2025-2026 Four Bytes
 
 import { runGh } from './gh-utils';
+import { formatCommentBlock } from './comment-text';
 
 /**
  * Review state of a GitHub PR, shaped for the merge rule "an open human thread
@@ -193,12 +194,15 @@ const REVIEW_THREADS_QUERY = `query($owner: String!, $name: String!, $pr: Int!) 
 // Thread inspection / resolution / reply (four-bytes/four-opencode-git#96)
 // ────────────────────────────────────────────────────────────────
 
-/**
- * Cap for a thread's first comment body in `forge_pr_threads` output. GraphQL
- * bodies are unbounded; a resolved-thread list of long bot comments would flood
- * the model's context for no benefit.
- */
-export const THREAD_BODY_CAP = 300;
+
+/** One comment of a review thread, full text. */
+export interface GhThreadComment {
+  /** REST `databaseId` as string, `''` when GitHub returned none. */
+  id: string;
+  author: string;
+  createdAt: string;
+  body: string;
+}
 
 /** One review thread as `forge_pr_threads` documents it. */
 export interface GhReviewThreadView {
@@ -211,8 +215,8 @@ export interface GhReviewThreadView {
   isCollapsed: boolean;
   /** Author of the first comment. */
   author: string;
-  /** First comment body, truncated to `THREAD_BODY_CAP` characters. */
-  body: string;
+  /** Every comment of the thread, oldest first, with its full text (#128: never truncated). */
+  comments: GhThreadComment[];
   /**
    * The only id `forge_pr_reply_thread` accepts: the **first** comment of the
    * thread (REST `databaseId`). The GitHub replies API rejects a reply to a
@@ -234,7 +238,7 @@ export const GH_THREADS_QUERY = `query($owner: String!, $name: String!, $pr: Int
       reviewThreads(first: 100) {
         nodes {
           id isResolved isOutdated isCollapsed path line
-          comments(first: 100) { nodes { id databaseId author { login } body } }
+          comments(first: 100) { nodes { id databaseId author { login } body createdAt } }
         }
       }
     }
@@ -247,11 +251,6 @@ export const GH_RESOLVE_THREAD_MUTATION = `mutation($threadId: ID!) {
     thread { id isResolved }
   }
 }`;
-
-function capBody(body: string, max = THREAD_BODY_CAP): string {
-  const normalized = body.replace(/\r\n/g, '\n').trim();
-  return normalized.length > max ? `${normalized.slice(0, max - 1)}…` : normalized;
-}
 
 /** Pure: raw GraphQL `reviewThreads.nodes` → the documented thread shape. */
 export function mapGhThreads(rawThreads: unknown): GhReviewThreadView[] {
@@ -270,7 +269,12 @@ export function mapGhThreads(rawThreads: unknown): GhReviewThreadView[] {
       isOutdated: t?.isOutdated === true,
       isCollapsed: t?.isCollapsed === true,
       author: typeof first?.author?.login === 'string' ? first.author.login : 'unknown',
-      body: capBody(typeof first?.body === 'string' ? first.body : ''),
+      comments: comments.map((c: any) => ({
+        id: typeof c?.databaseId === 'number' ? String(c.databaseId) : '',
+        author: typeof c?.author?.login === 'string' ? c.author.login : 'unknown',
+        createdAt: typeof c?.createdAt === 'string' ? c.createdAt : '',
+        body: typeof c?.body === 'string' ? c.body : '',
+      })),
       replyTargetId: commentIds[0] ?? null,
       commentIds,
     };
@@ -342,7 +346,10 @@ export async function listGhReviewThreads(
   return { threads, hiddenResolved: all.length - threads.length };
 }
 
-/** One line per thread; the id is printed so it can be passed to the resolver. */
+/**
+ * One header line per thread (id, state, path:line, first author, comment count,
+ * reply target), followed by every comment of the thread in full (#128).
+ */
 export function formatGhThreads(
   pr: number,
   threads: GhReviewThreadView[],
@@ -362,12 +369,14 @@ export function formatGhThreads(
       ...(t.isOutdated ? ['outdated'] : []),
       ...(t.isCollapsed ? ['collapsed'] : []),
     ].join(', ');
-    const body = t.body ? `: ${t.body.split('\n')[0]}` : '';
     const ids =
       t.replyTargetId != null
         ? `; reply target ${t.replyTargetId} (first)${t.commentIds.length > 1 ? `; all ids ${t.commentIds.join(', ')}` : ''}`
         : '';
-    return `  ${t.id} [${flags}] ${where} @${t.author}${body} (${t.commentIds.length} comment(s)${ids})`;
+    const comments = t.comments.map((c) =>
+      formatCommentBlock(`    ${c.createdAt ? c.createdAt.slice(0, 10) : '????-??-??'} @${c.author}${c.id ? ` (${c.id})` : ''}`, c.body, '      ')
+    );
+    return [`  ${t.id} [${flags}] ${where} @${t.author} (${t.commentIds.length} comment(s)${ids})`, ...comments].join('\n');
   });
 
   return [header, ...lines].join('\n');

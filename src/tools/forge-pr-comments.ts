@@ -10,7 +10,7 @@ import { logDebugEvent } from '../lib/debug-logger';
 
 export const forgePrCommentsTool = tool({
   description:
-    "Read a PR's conversation, review verdicts and inline review comments on the current repo regardless of forge — one line each, time-ordered. Detects GitHub/Forgejo/GitLab from the origin remote (override with `backend`); on GitLab it reads the merge request discussions (system notes filtered). An open human thread blocks merge; bot findings never do.",
+    "Read a PR's conversation, review verdicts and inline review comments on the current repo regardless of forge — time-ordered, each as a header line (date, author, state, path:line) followed by its full text; comment texts are never truncated, `limit` caps only the number of entries. Detects GitHub/Forgejo/GitLab from the origin remote (override with `backend`); on GitLab it reads the merge request discussions (system notes filtered). An open human thread blocks merge; bot findings never do.",
   args: {
     pr: tool.schema.number().describe('PR number'),
     limit: tool.schema.number().optional().describe('How many of the most recent entries to show (default: 20)'),
