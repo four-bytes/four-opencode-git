@@ -26,6 +26,16 @@
   default `trunk` with missing/stale/foreign HEAD, upstream remote, URL remote, fail safe, no
   remote; deletion in `paths`; locale; push over real HTTPS (push URL decides the token, Basic auth
   via askpass only, inherited askpass never run, token redacted from a server message).
+- Second review round: the live lookup is bounded — `forgejoApi`/`gitlabApi` take `timeoutMs`
+  (AbortSignal), `runGh` now kills `gh` on its timeout (the parameter was ignored), the forge
+  lookup is capped at 5 s and raced, then ls-remote (20 s), then the cache. A reachable empty
+  remote has no default yet (allowed); an unreachable one without cache is refused. Push rejection
+  reasons no longer read git's prose: one `ls-remote` of the push URL (never the fetch URL) tells
+  lease failure and non-fast-forward apart, anything else passes the remote's reason on.
+  An existing relative path remote (`remote.git`) is asked directly. `git_post_merge_cleanup`
+  switches to and fast-forwards the live default, the same one it protects. Tests: hanging forge
+  (aborted and signal-ignoring), hung `gh`, relative path, stale `origin/HEAD` in cleanup, hook
+  rejection.
 
 ## 0.16.0 — git write tools, part A (#124)
 - New, mutating (only with `--allow-write`): `git_fetch` (prune, optional ref), `git_pull`

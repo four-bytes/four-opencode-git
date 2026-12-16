@@ -30,6 +30,8 @@ export interface GitLabApiResult {
 export interface GitLabApiInit {
   method?: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
   body?: object;
+  /** Abort the request after this many ms (no limit when unset). */
+  timeoutMs?: number;
 }
 
 /** One configured host: `GITLAB_HOST[_<LABEL>]` + `GITLAB_TOKEN[_<LABEL>]`. */
@@ -214,6 +216,7 @@ export async function gitlabApi(
       // Never follow a redirect: the token must reach only the configured host.
       redirect: 'manual',
     };
+    if (init?.timeoutMs !== undefined) opts.signal = AbortSignal.timeout(init.timeoutMs);
     if (init?.body !== undefined) {
       headers['Content-Type'] = 'application/json';
       opts.body = JSON.stringify(init.body);

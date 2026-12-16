@@ -2,10 +2,22 @@
 // Copyright (c) 2025-2026 Four Bytes
 
 import { tool } from '@opencode-ai/plugin';
-import { describeAuth, gitAuthFor, looksLikeOption, runGitAuthed } from '../lib/git-auth';
+import { describeAuth, gitAuthFor, looksLikeOption, remoteUrl, runGitAuthed, type GitAuthPlan } from '../lib/git-auth';
 import { protectedBranchesFor } from '../lib/default-branch';
 import { currentBranch, git, gitError, short } from '../lib/git-write';
 import { logDebugEvent } from '../lib/debug-logger';
+
+/**
+ * Tip of `refs/heads/<branch>` on the push URL: sha, '' when absent, null when the
+ * remote cannot be asked. Uses the push URL explicitly, so the push credentials
+ * never go to a different fetch URL.
+ */
+async function remoteTip(cwd: string, remote: string, branch: string, plan: GitAuthPlan): Promise<string | null> {
+  const target = (await remoteUrl(cwd, remote, true)) ?? remote;
+  const r = await runGitAuthed(['ls-remote', target, `refs/heads/${branch}`], cwd, plan, 20_000);
+  if (!r.ok) return null;
+  return r.stdout.split('\n').find((l) => l.endsWith(`\trefs/heads/${branch}`))?.split('\t')[0] ?? '';
+}
 
 export const gitPushTool = tool({
   description:
@@ -49,12 +61,17 @@ export const gitPushTool = tool({
     const flag = status?.[0];
     const summary = status?.split('\t')[2] ?? '';
     if (!r.ok || flag === '!') {
-      if (summary.includes('(stale info)')) {
-        return `✗ git_push ${branch}: lease failed — ${remote}/${branch} changed since the last fetch; git_fetch and check, nothing pushed (${auth})`;
+      // Why it was rejected, from the remote's actual branch tip, not from git's (translated) prose.
+      const theirs = flag === '!' ? await remoteTip(cwd, remote, branch, plan) : null;
+      if (theirs !== null) {
+        if (args.force === true && theirs !== old) {
+          return `✗ git_push ${branch}: lease failed — ${remote}/${branch} changed since the last fetch; git_fetch and check, nothing pushed (${auth})`;
+        }
+        if (args.force !== true && theirs !== '' && !(await git(['merge-base', '--is-ancestor', theirs, head], cwd)).ok) {
+          return `✗ git_push ${branch}: rejected — ${remote}/${branch} has commits this branch lacks; git_pull, or force:true to overwrite (${auth})`;
+        }
       }
-      if (summary.includes('(non-fast-forward)') || summary.includes('(fetch first)')) {
-        return `✗ git_push ${branch}: rejected — ${remote}/${branch} has commits this branch lacks; git_pull, or force:true to overwrite (${auth})`;
-      }
+      // Otherwise the remote refused it (hook, protection): pass its reason on, redacted.
       if (summary) return `✗ git_push ${branch}: ${summary} (${auth})`;
       return `✗ git_push ${branch}: ${gitError(r)} (${auth})`;
     }

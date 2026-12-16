@@ -32,6 +32,8 @@ export interface ForgejoApiResult {
 export interface ForgejoApiInit {
   method?: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
   body?: object;
+  /** Abort the request after this many ms (no limit when unset). */
+  timeoutMs?: number;
 }
 
 /** One configured host: `FORGEJO_HOST[_<LABEL>]` + `FORGEJO_TOKEN[_<LABEL>]`. */
@@ -223,6 +225,7 @@ export async function forgejoApi(
       // Never follow a redirect: the token must reach only the configured host.
       redirect: 'manual',
     };
+    if (init?.timeoutMs !== undefined) opts.signal = AbortSignal.timeout(init.timeoutMs);
     if (init?.body !== undefined) {
       headers['Content-Type'] = 'application/json';
       opts.body = JSON.stringify(init.body);

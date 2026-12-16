@@ -6,7 +6,6 @@ import { looksLikeOption } from '../lib/git-auth';
 import { protectedBranchesFor } from '../lib/default-branch';
 import {
   currentBranch,
-  defaultBranch,
   dirtyReason,
   git,
   gitError,
@@ -39,10 +38,11 @@ export const gitPostMergeCleanupTool = tool({
     if (!name) return `✗ ${NAME}: HEAD is detached — give branch`;
     if (!(await validBranchName(cwd, name))) return `✗ ${NAME}: invalid branch name "${name}"`;
 
-    const def = await defaultBranch(cwd, remote);
-    if (!def) return `✗ ${NAME} ${name}: no default branch found for ${remote}`;
+    // Same live answer for protection and for the switch/fast-forward target.
     const guarded = await protectedBranchesFor(cwd, remote);
     if (!guarded.ok) return `✗ ${NAME} ${name}: ${guarded.error}`;
+    const def = guarded.defaultName;
+    if (!def) return `✗ ${NAME} ${name}: no remote ${remote} — nothing to fast-forward`;
     if (guarded.names.has(name) || name === def) return `✗ ${NAME}: ${name} is a default/protected branch — nothing to clean up`;
     const dirty = await dirtyReason(cwd);
     if (dirty) return `✗ ${NAME} ${name}: ${dirty} — commit or stash first`;

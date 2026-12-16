@@ -25,7 +25,7 @@ export interface GhExecResult {
  * Throws on non-zero exit with descriptive error messages.
  * Handles gh-not-installed, not-authenticated, and 404 errors gracefully.
  */
-export async function runGh(args: string[], cwd: string, _timeout = 30000): Promise<string> {
+export async function runGh(args: string[], cwd: string, timeout = 30000): Promise<string> {
   let proc;
   try {
     proc = Bun.spawn(['gh', ...args], {
@@ -43,7 +43,18 @@ export async function runGh(args: string[], cwd: string, _timeout = 30000): Prom
     throw new Error(`Failed to spawn gh: ${msg}`, { cause: err });
   }
 
-  const exitCode = await proc.exited;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timedOut = new Promise<null>((resolve) => {
+    timer = setTimeout(() => {
+      proc.kill();
+      resolve(null);
+    }, timeout);
+  });
+  // Race, not await: a hung gh (offline, blackholed host) must not hold the caller.
+  const exited = await Promise.race([proc.exited, timedOut]);
+  clearTimeout(timer);
+  if (exited === null) throw new Error(`gh timed out after ${Math.round(timeout / 1000)}s`);
+  const exitCode = exited;
   const stderr = await new Response(proc.stderr).text();
 
   if (exitCode !== 0) {

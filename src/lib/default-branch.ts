@@ -8,16 +8,22 @@
 // a forge-hosted origin, else `git ls-remote --symref`); the cache only
 // supplements it. When no source answers, callers refuse (fail safe).
 
+import { existsSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { gitAuthFor, looksLikeOption, runGitAuthed } from './git-auth';
 import { git } from './git-write';
 import { resolveForgeContext } from './forge-resolver';
 import { forgeBranchApi } from './forge-branches';
 
-/** A remote default lookup should not hold a commit for the full network timeout. */
-const LS_REMOTE_TIMEOUT_MS = 20_000;
+/**
+ * Bounds for the live lookups: an offline or blackholed host must not hold a commit.
+ * Mutable for tests only.
+ */
+export const DEFAULT_BRANCH_TIMEOUTS = { forgeMs: 5_000, lsRemoteMs: 20_000 };
 
 export type ProtectedBranches =
-  | { ok: true; names: Set<string>; source: string }
+  /** `defaultName`: the remote's default branch, null when the repository has no such remote. */
+  | { ok: true; names: Set<string>; defaultName: string | null; source: string }
   | { ok: false; error: string };
 
 /** URL or scp-like address given in place of a remote name. */
@@ -33,22 +39,42 @@ function baseNames(): Set<string> {
   return names;
 }
 
-/** `ref: refs/heads/trunk\tHEAD` from `git ls-remote --symref <remote> HEAD`, or null. */
-async function lsRemoteDefault(cwd: string, remote: string): Promise<string | null> {
+/**
+ * `ref: refs/heads/trunk\tHEAD` from `git ls-remote --symref <remote> HEAD`. Null when
+ * the remote answered without a HEAD (empty repository), undefined when it could not be asked.
+ */
+async function lsRemoteDefault(cwd: string, remote: string): Promise<string | null | undefined> {
   const plan = await gitAuthFor(cwd, remote);
-  const r = await runGitAuthed(['ls-remote', '--symref', remote, 'HEAD'], cwd, plan, LS_REMOTE_TIMEOUT_MS);
-  if (!r.ok) return null;
+  const r = await runGitAuthed(['ls-remote', '--symref', remote, 'HEAD'], cwd, plan, DEFAULT_BRANCH_TIMEOUTS.lsRemoteMs);
+  if (!r.ok) return undefined;
   return r.stdout.match(/^ref: refs\/heads\/(\S+)\tHEAD$/m)?.[1] ?? null;
 }
 
-/** Default branch from the forge API, for `origin` only (the forge is resolved from origin). */
+/**
+ * Default branch from the forge API, for `origin` only (the forge is resolved from origin).
+ * Bounded twice: the API call itself (abort / kill) and a race around the whole lookup, so
+ * nothing on the way (forge detection included) can hang; null on timeout.
+ */
 async function forgeDefault(cwd: string): Promise<string | null> {
+  const ms = DEFAULT_BRANCH_TIMEOUTS.forgeMs;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), ms + 250);
+  });
+  try {
+    return await Promise.race([forgeDefaultUnbounded(cwd, ms), timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function forgeDefaultUnbounded(cwd: string, ms: number): Promise<string | null> {
   try {
     const resolved = await resolveForgeContext(cwd, {});
     if (!resolved.ok) return null;
     const api = forgeBranchApi(resolved.ctx.backend, resolved.ctx.repo!, cwd);
     if (!api.ok) return null;
-    const def = await api.value.defaultBranch();
+    const def = await api.value.defaultBranch(ms);
     return def.ok && def.value ? def.value : null;
   } catch {
     return null;
@@ -63,9 +89,9 @@ export async function protectedBranchesFor(cwd: string, remote: string): Promise
   const names = baseNames();
   if (remote === '.' || looksLikeOption(remote)) return { ok: false, error: `invalid remote "${remote}"` };
   const configured = (await git(['config', '--get', `remote.${remote}.url`], cwd)).ok;
-  // Not a configured remote: a URL or path is asked directly, a bare name means "no such remote".
-  const isUrl = !configured && (looksLikeUrl(remote) || remote.includes('/'));
-  if (!configured && !isUrl) return { ok: true, names, source: `no remote ${remote}` };
+  // Not a configured remote: a URL or an existing path (also `remote.git`) is asked directly.
+  const isUrl = !configured && (looksLikeUrl(remote) || remote.includes('/') || existsSync(resolve(cwd, remote)));
+  if (!configured && !isUrl) return { ok: true, names, defaultName: null, source: `no remote ${remote}` };
 
   let cached: string | null = null;
   if (!isUrl) {
@@ -75,12 +101,15 @@ export async function protectedBranchesFor(cwd: string, remote: string): Promise
   if (cached) names.add(cached);
 
   // Live first: the forge for a forge-hosted origin, ls-remote otherwise (and as second try).
-  const live = (remote === 'origin' ? await forgeDefault(cwd) : null) ?? (await lsRemoteDefault(cwd, remote));
+  const fromForge = remote === 'origin' ? await forgeDefault(cwd) : null;
+  const live = fromForge ?? (await lsRemoteDefault(cwd, remote));
   if (live) {
     names.add(live);
-    return { ok: true, names, source: `${remote} default ${live}` };
+    return { ok: true, names, defaultName: live, source: `${remote} default ${live}` };
   }
-  if (cached) return { ok: true, names, source: `${remote} default ${cached} (cached)` };
+  if (cached) return { ok: true, names, defaultName: cached, source: `${remote} default ${cached} (cached)` };
+  // Reachable but without a HEAD: an empty repository has no default branch to protect yet.
+  if (live === null) return { ok: true, names, defaultName: null, source: `${remote} is empty` };
   return {
     ok: false,
     error: `cannot determine the default branch of ${remote} (remote unreachable, no cached ${remote}/HEAD) — refusing`,
