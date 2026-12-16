@@ -113,7 +113,7 @@ export async function mergeGhPr(
   logDebugEvent('gh_pr_merge.done', { pr: prNum, method });
   return [
     `✓ PR #${prNum} "${pr.title}" merged via ${method} into ${pr.baseRefName}${branchNote}.`,
-    `  local cleanup: git checkout ${pr.baseRefName} && git pull --ff-only && git branch -D ${pr.headRefName} && git fetch --prune`,
+    `  local cleanup: git_post_merge_cleanup branch=${pr.headRefName}`,
   ].join('\n');
 }
 

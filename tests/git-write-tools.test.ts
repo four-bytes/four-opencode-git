@@ -142,7 +142,18 @@ describe('git_pull', () => {
     expect(existsSync(join(work, 'pwned'))).toBe(false);
   });
 
-  it('refuses a branch without upstream', async () => {
+  it('refuses an option-like branch.<n>.merge from config (a wildcard fetch refspec makes it resolve)', async () => {
+    const { work } = setup();
+    sh(work, 'config', 'remote.o.url', '/nonexistent');
+    sh(work, 'config', 'remote.o.fetch', '+*:refs/remotes/o/*');
+    sh(work, 'update-ref', 'refs/remotes/o/--upload-pack=x', 'HEAD');
+    sh(work, 'config', 'branch.main.remote', 'o');
+    sh(work, 'config', 'branch.main.merge', '--upload-pack=x');
+    expect(sh(work, 'rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}')).toBe('o/--upload-pack=x');
+    expect(await run(gitPullTool, {}, work)).toStartWith('✗ git_pull main: refusing branch.main.remote/.merge from config');
+  });
+
+    it('refuses a branch without upstream', async () => {
     const { work } = setup();
     sh(work, 'switch', '-q', '-c', 'local-only');
     expect(await run(gitPullTool, {}, work)).toBe('✗ git_pull local-only: no upstream branch set');

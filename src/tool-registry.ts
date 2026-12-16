@@ -18,6 +18,9 @@ import { gitFetchTool } from './tools/git-fetch';
 import { gitPullTool } from './tools/git-pull';
 import { gitBranchTool } from './tools/git-branch';
 import { gitWorktreeTool } from './tools/git-worktree';
+import { gitCommitTool } from './tools/git-commit';
+import { gitPushTool } from './tools/git-push';
+import { gitPostMergeCleanupTool } from './tools/git-post-merge-cleanup';
 import { forgeBranchCleanupTool } from './tools/forge-branch-cleanup';
 import { ghIssueListTool } from './tools/gh-issue-list';
 import { ghIssueCloseTool } from './tools/gh-issue-close';
@@ -101,6 +104,9 @@ export function buildToolMap(legacyEnabled: boolean): Record<string, ToolDefinit
     git_pull: gitPullTool,
     git_branch: gitBranchTool,
     git_worktree: gitWorktreeTool,
+    git_commit: gitCommitTool,
+    git_push: gitPushTool,
+    git_post_merge_cleanup: gitPostMergeCleanupTool,
     issue_list: issueListTool,
     forge_issue_close: forgeIssueCloseTool,
     forge_issue_create: forgeIssueCreateTool,

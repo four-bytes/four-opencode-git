@@ -1,5 +1,23 @@
 # HISTORY — four-opencode-git
 
+## 0.17.0 — git write tools, part B (#124)
+- New, mutating (only with `--allow-write`): `git_commit` (paths / all / staged; refuses a detached
+  HEAD, a protected branch, an unfinished merge/rebase, an empty commit and a message with a
+  co-author or tool signature — never adds one), `git_push` (current branch to the same name,
+  explicit refspec, upstream set; refuses protected branches and a branch tracking another branch;
+  `force` only as `--force-with-lease` on the last fetched state), `git_post_merge_cleanup` (fetch
+  --prune, switch to the default branch, fast-forward, delete the merged branch with the git_branch
+  rules; refuses a dirty tree and a default branch checked out in another worktree).
+- Protected branches: main, master, the remote default plus `FOUR_GIT_PROTECTED_BRANCHES`.
+- `forge_pr_merge` (GitHub/Forgejo) now points to `git_post_merge_cleanup` instead of a shell
+  `git branch -D` line.
+- Acceptance test `tests/git-cycle-e2e.test.ts`: issue → branch → commit → push → PR → squash
+  merge → cleanup with tools only, against a stateful fake Forgejo and a local bare remote.
+- Re-review follow-ups: control test for an option-like `branch.<n>.merge` (resolvable through a
+  wildcard fetch refspec), runtime test that ssh receives a blank `SSH_ASKPASS` and
+  `SSH_ASKPASS_REQUIRE=never`.
+- Tool counts: 44 default (18 read-only), 70 legacy (30 read-only).
+
 ## 0.16.0 — git write tools, part A (#124)
 - New, mutating (only with `--allow-write`): `git_fetch` (prune, optional ref), `git_pull`
   (fast-forward only), `git_branch` (create / switch / delete, `remote: true` deletes on the forge),

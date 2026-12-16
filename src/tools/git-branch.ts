@@ -109,7 +109,8 @@ async function deleteRemote(cwd: string, name: string, remote: string, api: Forg
   return { ok: true, text: `on ${api.backend} (${pr !== null ? `merged as ${api.prRef(pr)}` : `contained in ${def.value}`})` };
 }
 
-async function remove(cwd: string, name: string, remoteToo: boolean, remote: string): Promise<string> {
+/** Delete a branch with all git_branch guards; also used by git_post_merge_cleanup. */
+export async function removeBranch(cwd: string, name: string, remoteToo: boolean, remote: string): Promise<string> {
   const guarded = await protectedLocalNames(cwd, remote);
   if (guarded.has(name)) return `✗ git_branch delete: ${name} is a default branch — never deleted`;
   if ((await currentBranch(cwd)) === name) return `✗ git_branch delete: ${name} is checked out — switch away first`;
@@ -167,7 +168,7 @@ export const gitBranchTool = tool({
         return await create(cwd, name, from, args.switch === true);
       }
       if (action === 'switch') return await switchTo(cwd, name, remote);
-      if (action === 'delete') return await remove(cwd, name, args.remote === true, remote);
+      if (action === 'delete') return await removeBranch(cwd, name, args.remote === true, remote);
       return `✗ git_branch: unknown action ${String(action)}`;
     } catch (err) {
       return `✗ git_branch ${action}: ${err instanceof Error ? err.message : String(err)}`;

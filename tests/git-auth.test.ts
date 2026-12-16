@@ -178,3 +178,32 @@ describe('inherited askpass programs are ignored', () => {
     }
   });
 });
+
+describe('ssh mode at runtime', () => {
+  it('git hands ssh a blank SSH_ASKPASS and SSH_ASKPASS_REQUIRE=never, whatever the environment says', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'git-auth-ssh-'));
+    const seen = join(dir, 'seen');
+    const fakeSsh = join(dir, 'ssh.sh');
+    // Stands in for ssh: records the askpass environment it receives, then fails like a refused login.
+    writeFileSync(fakeSsh, `#!/bin/sh\nprintf '%s|%s|%s' "$SSH_ASKPASS" "$SSH_ASKPASS_REQUIRE" "$GIT_ASKPASS" > ${seen}\nexit 255\n`, { mode: 0o700 });
+    const repo = mkdtempSync(join(tmpdir(), 'git-auth-'));
+    Bun.spawnSync(['git', 'init', '-q'], { cwd: repo });
+    const saved = { cmd: process.env.GIT_SSH_COMMAND, ask: process.env.SSH_ASKPASS, req: process.env.SSH_ASKPASS_REQUIRE };
+    process.env.GIT_SSH_COMMAND = fakeSsh;
+    process.env.SSH_ASKPASS = '/usr/bin/evil-askpass';
+    process.env.SSH_ASKPASS_REQUIRE = 'force';
+    try {
+      const url = 'ssh://git@git.example.test/acme/widgets.git';
+      const p = planGitAuth(url, VARS, '/askpass.sh');
+      expect(p.mode).toBe('ssh');
+      const r = await runGitAuthed(['ls-remote', url], repo, p, 10000);
+      expect(r.ok).toBe(false);
+      expect(await Bun.file(seen).text()).toBe('|never|');
+    } finally {
+      for (const [k, v] of [['GIT_SSH_COMMAND', saved.cmd], ['SSH_ASKPASS', saved.ask], ['SSH_ASKPASS_REQUIRE', saved.req]] as const) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+  });
+});

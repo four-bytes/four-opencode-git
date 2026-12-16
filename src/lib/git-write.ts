@@ -46,6 +46,11 @@ export async function dirtyReason(cwd: string): Promise<string | null> {
   const lines = status.stdout.split('\n').filter((l) => l.trim() !== '');
   if (lines.some((l) => /^(?:DD|AU|UD|UA|DU|AA|UU)/.test(l))) return 'unresolved merge conflicts';
   if (lines.length > 0) return `${lines.length} uncommitted change(s) to tracked files`;
+  return inProgressReason(cwd);
+}
+
+/** An unfinished merge, rebase, cherry-pick or revert, or null. */
+export async function inProgressReason(cwd: string): Promise<string | null> {
   const markers: [string, string][] = [
     ['MERGE_HEAD', 'merge'],
     ['rebase-merge', 'rebase'],
@@ -87,11 +92,18 @@ export async function defaultBranch(cwd: string, remote = 'origin'): Promise<str
   return null;
 }
 
-/** Branch names that must never be deleted, committed to or pushed to directly. */
+/**
+ * Branch names that must never be deleted, committed to or pushed to directly:
+ * main, master, the remote's default branch, plus the comma-separated
+ * `FOUR_GIT_PROTECTED_BRANCHES` (e.g. `develop`).
+ */
 export async function protectedLocalNames(cwd: string, remote = 'origin'): Promise<Set<string>> {
   const names = new Set(['main', 'master']);
   const def = await defaultBranch(cwd, remote);
   if (def) names.add(def);
+  for (const extra of (process.env.FOUR_GIT_PROTECTED_BRANCHES ?? '').split(',')) {
+    if (extra.trim()) names.add(extra.trim());
+  }
   return names;
 }
 

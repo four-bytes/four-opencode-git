@@ -43,13 +43,13 @@ argument; they receive the resolved absolute path.
 
 stdout carries JSON-RPC only in server mode; `--help` and `--list-tools` print their
 text to stdout and exit. Diagnostics go to stderr. `FOUR_GIT_LEGACY_TOOLS=1`
-also applies to the MCP entry (legacy profile: 67 tools instead of 41). Both counts
+also applies to the MCP entry (legacy profile: 70 tools instead of 44). Both counts
 are registry totals: read-only mode — the default — registers only the non-mutating
-ones (18 of 41, 30 of 67 with the legacy profile).
+ones (18 of 44, 30 of 70 with the legacy profile).
 `Tool.Result` is mapped to a single text block — `title`, `metadata` and
 `attachments` are dropped (no MCP channel for them on a call result).
 
-## Tools (41 default · 67 with legacy profile)
+## Tools (44 default · 70 with legacy profile)
 
 > **Legacy provider tools:** the provider-specific `gh_*`, `gitlab_*` and `forgejo_*` tools that
 > **duplicate** `forge_*` / `issue_list` (issue + PR create/list/view/close/comments/review/merge,
@@ -86,9 +86,9 @@ the `remote` line is omitted. Detached HEAD reports the 7-char short OID. Pass
 `verbose: true` to append up to 10 changed paths. A missing repo returns
 `Not a git repository.` rather than throwing.
 
-### Git write tools (5) — #124 part A, `--allow-write` only
+### Git write tools (8) — #124, `--allow-write` only
 
-All five are classified mutating: in read-only mode (the MCP default) they are not registered.
+All eight are classified mutating: in read-only mode (the MCP default) they are not registered.
 One line of output each (`git_worktree list` and `forge_branch_cleanup`: one line per entry).
 They refuse a doubtful state instead of guessing.
 
@@ -109,6 +109,21 @@ They refuse a doubtful state instead of guessing.
   remote branches whose merged PR/MR from the same repository has exactly their head, or whose
   head is contained in the default branch (checked locally after a fetch). Never the default or a
   protected branch; `limit` caps deletions per run. Replaces `gh_branch_cleanup` (now legacy).
+- `git_commit` — `paths` (stages exactly those, new/changed/deleted, and commits only them), `all`
+  (every tracked change) or what is staged; refuses a detached HEAD, a default/protected branch, an
+  unfinished merge/rebase and an empty commit; never adds a co-author or tool signature and refuses
+  a message carrying one; hooks run
+- `git_push` — the current branch to the same name on the remote (explicit refspec), sets the
+  upstream; refuses a default/protected branch and a branch whose upstream is another branch (e.g.
+  created tracking `origin/main`); `force: true` is `--force-with-lease` against the last fetched
+  state, never a plain `--force`
+- `git_post_merge_cleanup` — after a merge: fetch `--prune`, switch to the default branch,
+  fast-forward it, delete the merged branch with the `git_branch` rules (a squash-merged branch only
+  with a merged PR/MR of exactly its head); refuses a dirty tree and a default branch checked out in
+  another worktree; never resets or forces. `forge_pr_merge` points to it after a merge.
+
+Protected branches (never committed to, pushed to or deleted): `main`, `master`, the remote's
+default branch, plus `FOUR_GIT_PROTECTED_BRANCHES` (comma-separated, e.g. `develop`).
 
 **Credentials for fetch/pull** — never the credential helper, so no browser or OAuth prompt:
 `-c credential.helper=`, `-c core.askPass=`, `GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never`,

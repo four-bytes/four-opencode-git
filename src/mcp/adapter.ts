@@ -189,6 +189,9 @@ const MUTATING_TOOLS = [
   'git_pull', // fetch + merge --ff-only — moves the current branch
   'git_branch', // create / switch / delete (local; remote=true: DELETE branch via forge API)
   'git_worktree', // worktree add / remove
+  'git_commit', // commit on a feature branch
+  'git_push', // push the current branch (force only with lease)
+  'git_post_merge_cleanup', // switch default, fast-forward, delete merged branch
   'forge_branch_cleanup', // DELETE merged remote branches when dry_run=false
   // forge_* dispatchers → gh/forgejo/gitlab write helpers
   'forge_issue_close', // gh issue close / PATCH state=closed

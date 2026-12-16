@@ -84,7 +84,7 @@ export async function mergeForgejoPr(
   logDebugEvent('forgejo_pr_merge.done', { pr: prNum });
   return [
     `✓ PR !${prNum} merged via ${method}${sha} into ${pr?.base?.ref}${branchNote}.`,
-    `  local cleanup: git checkout ${pr?.base?.ref} && git pull --ff-only && git branch -D ${pr?.head?.ref} && git fetch --prune`,
+    `  local cleanup: git_post_merge_cleanup branch=${pr?.head?.ref}`,
   ].join('\n');
 }
 
@@ -94,7 +94,7 @@ export async function mergeForgejoPr(
 
 export const forgejoPrMergeTool = tool({
   description:
-    'Merge a Forgejo pull request through the API (default: squash + delete branch). Refuses when the PR is closed, not mergeable, or has an open human review thread / requested changes. A successful API merge marks the PR "merged" and closes issues referenced with "Closes #N". Local cleanup (checkout main, pull, delete branch) stays with git. Merge only after the local gate decided to.',
+    'Merge a Forgejo pull request through the API (default: squash + delete branch). Refuses when the PR is closed, not mergeable, or has an open human review thread / requested changes. A successful API merge marks the PR "merged" and closes issues referenced with "Closes #N". Local cleanup afterwards: git_post_merge_cleanup. Merge only after the local gate decided to.',
 
   args: {
     pr: tool.schema.number().describe('PR number to merge'),
