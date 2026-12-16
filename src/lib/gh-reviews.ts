@@ -3,6 +3,7 @@
 
 import { runGh } from './gh-utils';
 import { formatCommentBlock } from './comment-text';
+import { deriveSeverity, type ReviewThread } from './review-threads';
 
 /**
  * Review state of a GitHub PR, shaped for the merge rule "an open human thread
@@ -266,9 +267,11 @@ export const GH_THREADS_QUERY = `query($owner: String!, $name: String!, $pr: Int
         totalCount
         nodes {
           id isResolved isOutdated isCollapsed path line
-          comments(first: 100) { totalCount nodes { id databaseId author { login } body createdAt } }
+          comments(first: 100) { totalCount nodes { id databaseId author { login } body createdAt originalCommit { oid } } }
         }
       }
+      comments(first: 100) { totalCount nodes { databaseId author { login } body createdAt } }
+      reviews(first: 100) { totalCount nodes { databaseId author { login } body submittedAt } }
     }
   }
 }`;
@@ -350,34 +353,80 @@ function splitRepo(repo: string): [string, string] {
   return [owner, name];
 }
 
-/**
- * List review threads of a PR. `includeResolved: false` filters resolved ones
- * out after mapping, so the caller still sees how many were hidden.
- */
-export async function listGhReviewThreads(
-  repo: string,
-  pr: number,
-  includeResolved: boolean,
-  cwd: string
-): Promise<{ threads: GhReviewThreadView[]; hiddenResolved: number; totalThreads: number }> {
+/** Runs `GH_THREADS_QUERY`; throws when the response carries no thread list. */
+export async function fetchGhThreadData(repo: string, pr: number, cwd: string): Promise<{ pullRequest: any }> {
   const [owner, name] = splitRepo(repo);
-
   const data = await runGraphql(
     ['-F', `owner=${owner}`, '-F', `name=${name}`, '-F', `pr=${pr}`, '-f', `query=${GH_THREADS_QUERY}`],
     cwd
   );
+  const pullRequest = data?.repository?.pullRequest;
+  if (!Array.isArray(pullRequest?.reviewThreads?.nodes)) throw new Error('GraphQL response carried no reviewThreads nodes');
+  return { pullRequest };
+}
 
-  const nodes = data?.repository?.pullRequest?.reviewThreads?.nodes;
-  if (!Array.isArray(nodes)) throw new Error('GraphQL response carried no reviewThreads nodes');
+const ghTotal = (conn: any, read: number): number => (typeof conn?.totalCount === 'number' ? conn.totalCount : read);
 
-  const all = mapGhThreads(nodes);
-  const threads = includeResolved ? all : all.filter((t) => !t.isResolved);
-  const total = data?.repository?.pullRequest?.reviewThreads?.totalCount;
-  return {
-    threads,
-    hiddenResolved: all.length - threads.length,
-    totalThreads: typeof total === 'number' ? total : nodes.length,
+/**
+ * Pure: `GH_THREADS_QUERY` pull request → structured threads (#129). Inline threads
+ * keep their state; conversation comments and non-empty review bodies become general
+ * threads (`state: comment`, `path: null`). `commit` is the first comment's original commit.
+ */
+export function ghReviewThreads(pullRequest: any): { threads: ReviewThread[]; truncation: string[] } {
+  const nodes: any[] = Array.isArray(pullRequest?.reviewThreads?.nodes) ? pullRequest.reviewThreads.nodes : [];
+  const login = (c: any) => (typeof c?.author?.login === 'string' ? c.author.login : 'unknown');
+  const str = (v: unknown) => (typeof v === 'string' ? v : '');
+  const truncation: string[] = [];
+
+  const inline: ReviewThread[] = mapGhThreads(nodes).map((t, i) => {
+    const raw: any[] = Array.isArray(nodes[i]?.comments?.nodes) ? nodes[i].comments.nodes : [];
+    const oid = raw[0]?.originalCommit?.oid;
+    if (t.commentTotal > t.comments.length) truncation.push(`thread ${t.id}: first ${t.comments.length} of ${t.commentTotal} comments`);
+    return {
+      id: t.id,
+      state: t.isResolved ? 'resolved' : 'open',
+      outdated: t.isOutdated,
+      path: t.path || null,
+      line: t.line,
+      commit: typeof oid === 'string' ? oid : null,
+      severity: deriveSeverity(t.comments[0]?.body ?? ''),
+      replyTarget: t.replyTargetId,
+      comments: t.comments.map((c) => ({ id: c.id, author: c.author, date: c.createdAt, body: c.body })),
+      commentTotal: t.commentTotal,
+    };
+  });
+  const threadTotal = ghTotal(pullRequest?.reviewThreads, nodes.length);
+  if (threadTotal > nodes.length) truncation.unshift(`threads: first ${nodes.length} of ${threadTotal}`);
+
+  const general = (kind: string, conn: any, dateKey: string): ReviewThread[] => {
+    const list: any[] = Array.isArray(conn?.nodes) ? conn.nodes : [];
+    const total = ghTotal(conn, list.length);
+    if (total > list.length) truncation.push(`${kind}s: first ${list.length} of ${total}`);
+    return list
+      .filter((c) => str(c?.body).trim() !== '')
+      .map((c) => {
+        const id = typeof c?.databaseId === 'number' ? String(c.databaseId) : '';
+        return {
+          id: `${kind}:${id}`,
+          state: 'comment' as const,
+          outdated: false,
+          path: null,
+          line: null,
+          commit: null,
+          severity: deriveSeverity(str(c.body)),
+          replyTarget: null,
+          comments: [{ id, author: login(c), date: str(c?.[dateKey]), body: str(c.body) }],
+          commentTotal: 1,
+        };
+      });
   };
+
+  const all = [
+    ...inline,
+    ...general('review', pullRequest?.reviews, 'submittedAt'),
+    ...general('comment', pullRequest?.comments, 'createdAt'),
+  ];
+  return { threads: all, truncation };
 }
 
 /**
@@ -388,9 +437,11 @@ export function formatGhThreads(
   pr: number,
   threads: GhReviewThreadView[],
   hiddenResolved: number,
-  totalThreads?: number
+  totalThreads?: number,
+  /** Threads the query returned; differs from shown + hidden once a filter applies (#129). */
+  readThreads: number = threads.length + hiddenResolved
 ): string {
-  const read = threads.length + hiddenResolved;
+  const read = readThreads;
   const cut =
     typeof totalThreads === 'number' && totalThreads > read
       ? ` (thread list truncated: first ${read} of ${totalThreads} read)`

@@ -3,7 +3,7 @@
 ## Pointer
 - Meta-repo: `~/four-opencode-plugins/`
 - Repo: `four-bytes/four-opencode-git`
-- Package: `@four-bytes/four-opencode-git` v0.14.0
+- Package: `@four-bytes/four-opencode-git` v0.15.0
 - Build: `bun run build` → `dist/four-opencode-git.js`
 - Test: `bun test`
 
@@ -61,6 +61,15 @@ returns `No issue backend for <host>.` as a plain string.
 - `gh_branch_cleanup` — find stale merged branches (dry_run first!)
 - `gh_release_info` — structured release metadata
 - `gh_bot_review` — parse AI bot reviews (CodeRabbit, cubic-dev)
+
+### forge_pr_threads: structured format and filters (#129)
+`src/lib/review-threads.ts`: filter parsing (`state` / `include_resolved` alias / `since` /
+`author` / `path`), `deriveSeverity`, the `structured` line format. Backend mapping:
+`ghReviewThreads` (GitHub, `GH_THREADS_QUERY` also reads `originalCommit`, conversation comments
+and review bodies) and `gitlabReviewThreads` (GitLab, plus one `GET …/merge_requests/:iid` for the
+head sha in structured mode only). The default text output must stay byte-identical without the
+new arguments: `tests/forge-pr-threads-structured.test.ts` pins it. Example for agents — open
+review points since a date: `forge_pr_threads { pr, format: "structured", state: "open", since: "2026-12-14" }`.
 
 ### Comment texts are never truncated (#128)
 Every tool that reads comments (issue comments, PR/MR comments, review threads, on all backends)
