@@ -1,5 +1,20 @@
 # HISTORY — four-opencode-git
 
+## 0.18.0 — forge milestone tools (#136)
+- New `forge_milestone_list` (read-only): milestones one line each (id, title, state, due date,
+  open/closed counts, description head), `state` filter; with `milestone` the issues of that
+  milestone (GitHub: pull requests filtered out).
+- New `forge_milestone_create` and `forge_milestone_edit` (mutating, only with `--allow-write`):
+  title, description, due date (`YYYY-MM-DD` or ISO 8601; `none` clears on GitHub, the Forgejo API
+  cannot), state. Duplicate titles and id-like titles are refused.
+- `forge_issue_edit` and `forge_issue_create` take an optional `milestone` (title or id; `none`
+  clears on edit). Resolved to the id before any write; no or ambiguous match → one error line.
+  GitHub `-F milestone=<n|null>`, Forgejo `milestone: id|0`. GitLab: not supported.
+- Shared helpers `src/lib/forge-milestones.ts`. GitHub and Forgejo only.
+- Tests: `tests/forge-milestones.test.ts` (Forgejo via mocked fetch, GitHub via mocked runGh,
+  mock restored after the file).
+- Tool counts: 47 default (19 read-only), 73 legacy (31 read-only).
+
 ## 0.17.0 — git write tools, part B (#124)
 - New, mutating (only with `--allow-write`): `git_commit` (paths / all / staged; refuses a detached
   HEAD, a protected branch, an unfinished merge/rebase, an empty commit and a message with a

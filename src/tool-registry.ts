@@ -66,6 +66,9 @@ import { forgeReactionListTool } from './tools/forge-reaction-list';
 import { forgeWorkflowDispatchTool } from './tools/forge-workflow-dispatch';
 import { forgeCiRunsTool } from './tools/forge-ci-runs';
 import { forgeCiLogTool } from './tools/forge-ci-log';
+import { forgeMilestoneListTool } from './tools/forge-milestone-list';
+import { forgeMilestoneCreateTool } from './tools/forge-milestone-create';
+import { forgeMilestoneEditTool } from './tools/forge-milestone-edit';
 import { forgejoIssueListTool } from './tools/forgejo-issue-list';
 import { forgejoIssueViewTool } from './tools/forgejo-issue-view';
 import { forgejoIssueCloseTool } from './tools/forgejo-issue-close';
@@ -132,6 +135,9 @@ export function buildToolMap(legacyEnabled: boolean): Record<string, ToolDefinit
     forge_workflow_dispatch: forgeWorkflowDispatchTool,
     forge_ci_runs: forgeCiRunsTool,
     forge_ci_log: forgeCiLogTool,
+    forge_milestone_list: forgeMilestoneListTool,
+    forge_milestone_create: forgeMilestoneCreateTool,
+    forge_milestone_edit: forgeMilestoneEditTool,
     forge_branch_cleanup: forgeBranchCleanupTool,
 
     // ── Always on: provider-specific tools with no forge_* equivalent ──

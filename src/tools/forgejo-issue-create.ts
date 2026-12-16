@@ -21,9 +21,10 @@ export function formatUnknownLabels(unknown: string[], repo: string): string {
 }
 
 /** Success line. Pure — exported for testing. */
-export function formatForgejoIssueCreated(raw: any, labels: string[]): string {
+export function formatForgejoIssueCreated(raw: any, labels: string[], milestone?: string): string {
   const labelPart = labels.length > 0 ? ` [${labels.join(', ')}]` : '';
-  return `✓ Created #${raw?.number}${labelPart} ${raw?.title ?? ''}\n  ${raw?.html_url ?? ''}`.trimEnd();
+  const msPart = milestone !== undefined ? ` [milestone: ${milestone}]` : '';
+  return `✓ Created #${raw?.number}${labelPart}${msPart} ${raw?.title ?? ''}\n  ${raw?.html_url ?? ''}`.trimEnd();
 }
 
 // ────────────────────────────────────────────────────────────────
@@ -34,6 +35,8 @@ export interface ForgejoIssueCreateInput {
   title: string;
   body: string;
   labels: string[];
+  /** Resolved milestone (Forgejo id + title), set by forge_issue_create. */
+  milestone?: { id: number; title: string };
 }
 
 /** Create a Forgejo issue after resolving label ids. Returns the formatted output plus the created issue number; never throws, never retries the POST. */
@@ -54,6 +57,7 @@ export async function createForgejoIssue(
 
   const payload: Record<string, unknown> = { title: input.title, body: input.body };
   if (resolved.ids.length > 0) payload.labels = resolved.ids;
+  if (input.milestone) payload.milestone = input.milestone.id;
 
   const result = await forgejoApi(`/repos/${repo}/issues`, config, {
     method: 'POST',
@@ -62,7 +66,7 @@ export async function createForgejoIssue(
   if (!result.ok) return { output: `Error creating issue: ${result.error}`, number: undefined };
 
   return {
-    output: formatForgejoIssueCreated(result.data, input.labels),
+    output: formatForgejoIssueCreated(result.data, input.labels, input.milestone?.title),
     number: result.data?.number,
   };
 }

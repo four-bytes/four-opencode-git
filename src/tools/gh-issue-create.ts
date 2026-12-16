@@ -47,10 +47,11 @@ export function formatUnknownAssignees(unknown: string[], repo: string): string 
 }
 
 /** Success output. Pure — exported for testing. */
-export function formatGhIssueCreated(raw: any, labels: string[], assignees: string[]): string {
+export function formatGhIssueCreated(raw: any, labels: string[], assignees: string[], milestone?: string): string {
   const refs: string[] = [];
   if (labels.length > 0) refs.push(`[labels: ${labels.join(',')}]`);
   if (assignees.length > 0) refs.push(`[assignees: ${assignees.join(',')}]`);
+  if (milestone !== undefined) refs.push(`[milestone: ${milestone}]`);
 
   const base = `✓ Created #${raw?.number} ${raw?.title ?? ''}\n  ${raw?.html_url ?? ''}`.trimEnd();
   return refs.length > 0 ? `${base} ${refs.join(' ')}` : base;
@@ -65,6 +66,8 @@ export interface GhIssueCreateInput {
   body: string;
   labels: string[];
   assignees: string[];
+  /** Resolved milestone (GitHub number + title), set by forge_issue_create. */
+  milestone?: { id: number; title: string };
 }
 
 /**
@@ -105,6 +108,7 @@ export async function createGhIssue(
   ];
   for (const label of input.labels) ghArgs.push('-f', `labels[]=${label}`);
   for (const assignee of input.assignees) ghArgs.push('-f', `assignees[]=${assignee}`);
+  if (input.milestone) ghArgs.push('-F', `milestone=${input.milestone.id}`);
 
   const rawJson = await runGh(ghArgs, cwd);
 
@@ -115,7 +119,7 @@ export async function createGhIssue(
     return `Error parsing gh api output. Raw output:\n${rawJson}`;
   }
 
-  return formatGhIssueCreated(parsed, input.labels, input.assignees);
+  return formatGhIssueCreated(parsed, input.labels, input.assignees, input.milestone?.title);
 }
 
 // ────────────────────────────────────────────────────────────────

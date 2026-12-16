@@ -7,15 +7,17 @@ import { createGhIssue } from './gh-issue-create';
 import { createForgejoIssue } from './forgejo-issue-create';
 import { splitLabels } from '../lib/forgejo-utils';
 import { logDebugEvent } from '../lib/debug-logger';
+import { resolveMilestone } from '../lib/forge-milestones';
 
 export const forgeIssueCreateTool = tool({
   description:
-    'Create an issue on the current repo regardless of forge. Detects GitHub/Forgejo/GitLab from the origin remote (override with `backend`) and dispatches to the matching adapter. Validates labels/assignees first — any unknown value aborts and nothing is created. Title/body are tool arguments (never shell). Returns a compact reference.',
+    'Create an issue on the current repo regardless of forge. Detects GitHub/Forgejo/GitLab from the origin remote (override with `backend`) and dispatches to the matching adapter. Validates labels/assignees (and `milestone`, a title or id, GitHub/Forgejo only) first — any unknown value aborts and nothing is created. Title/body are tool arguments (never shell). Returns a compact reference.',
   args: {
     title: tool.schema.string().describe('Issue title, e.g. "[FEAT] one-sentence change"'),
     body: tool.schema.string().optional().describe('Issue body (markdown)'),
     labels: tool.schema.string().optional().describe('Comma-separated label names'),
     assignees: tool.schema.string().optional().describe('Comma-separated logins (GitHub only)'),
+    milestone: tool.schema.string().optional().describe('Milestone title or id (GitHub/Forgejo only)'),
     repo: tool.schema.string().optional().describe('Repo in owner/repo format (overrides detection target)'),
     backend: tool.schema.enum(['github', 'gitlab', 'forgejo']).describe('Force a backend').optional(),
   },
@@ -24,6 +26,7 @@ export const forgeIssueCreateTool = tool({
     const body = (args.body as string | undefined) ?? '';
     const labels = splitLabels(args.labels as string | undefined);
     const assignees = splitLabels(args.assignees as string | undefined);
+    const milestoneArg = args.milestone as string | undefined;
     const repo = args.repo as string | undefined;
     const backendOverride = args.backend as Backend | undefined;
     const cwd = ctx.directory;
@@ -42,11 +45,19 @@ export const forgeIssueCreateTool = tool({
       if (backend === 'gitlab') {
         return 'GitLab issue creation is not supported yet. Use the GitLab UI or `glab` CLI.';
       }
+
+      let milestone: { id: number; title: string } | undefined;
+      if (milestoneArg !== undefined) {
+        const ms = await resolveMilestone(backend, target!, milestoneArg, cwd, false);
+        if (ms.kind === 'error') return `[${backend}] ${ms.message.replace(/^✗ /, '✗ Issue not created — ')}`;
+        if (ms.kind === 'set') milestone = { id: ms.id, title: ms.title };
+      }
+
       if (backend === 'forgejo') {
-        const res = await createForgejoIssue(target!, { title, body, labels }, cwd);
+        const res = await createForgejoIssue(target!, { title, body, labels, milestone }, cwd);
         return `[forgejo] ${res.output}`;
       }
-      const output = await createGhIssue(target!, { title, body, labels, assignees }, cwd);
+      const output = await createGhIssue(target!, { title, body, labels, assignees, milestone }, cwd);
       return `[${backend}] ${output}`;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);

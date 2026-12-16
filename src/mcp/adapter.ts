@@ -206,7 +206,9 @@ const MUTATING_TOOLS = [
   'forge_label_apply', // POST/PUT /issues/{n}/labels
   'forge_label_remove', // DELETE/PUT /issues/{n}/labels
   'forge_reaction_add', // POST /reactions
-  'forge_issue_edit', // PATCH issues/{n} (GitLab: PUT) — title/body
+  'forge_issue_edit', // PATCH issues/{n} (GitLab: PUT) — title/body/milestone
+  'forge_milestone_create', // POST /repos/{repo}/milestones
+  'forge_milestone_edit', // PATCH /repos/{repo}/milestones/{id}
   'forge_workflow_dispatch', // POST /actions/workflows/{file}/dispatches — starts a CI run
   // provider-specific, always on
   'gh_pr_comment', // gh api --method POST /issues/{pr}/comments
@@ -252,6 +254,7 @@ const READ_ONLY_TOOLS = [
   'forge_reaction_list',
   'forge_ci_runs', // GET actions/runs (Forgejo: + actions/tasks fallback)
   'forge_ci_log', // GET run, jobs/tasks and job logs
+  'forge_milestone_list', // GET milestones / issues?milestone=
   'gh_bot_review',
   'gh_release_info',
   'forgejo_repo_list',

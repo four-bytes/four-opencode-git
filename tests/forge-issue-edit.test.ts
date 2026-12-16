@@ -38,7 +38,7 @@ describe('forge_issue_edit — arguments', () => {
 
   it('returns the validation error before resolving a backend', async () => {
     const out = await forgeIssueEditTool.execute({ issue: 1, backend: 'github', repo: 'a/b' }, ctx('/tmp'));
-    expect(out).toBe('Error: nothing to update — pass title and/or body.');
+    expect(out).toBe('Error: nothing to update — pass title, body and/or milestone.');
   });
 });
 

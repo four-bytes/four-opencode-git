@@ -172,7 +172,7 @@ Flags:
   --read-only      Default. Mutating tools are not registered at all, so they
                    are absent from tools/list.
   --allow-write    Opt out of read-only mode and register mutating tools
-                   (issue/PR/label/reaction writes, repo archive, branch delete).
+                   (issue/PR/label/reaction/milestone writes, repo archive, branch delete).
   --list-tools     Print the tool list for the current mode, then exit 0.
   -h, --help       Print this help, then exit 0.
 

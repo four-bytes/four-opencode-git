@@ -29,7 +29,7 @@ their Zod → JSON-Schema conversion must share one `zod` instance, otherwise ev
 |---|---|
 | `--root <dir>` | **Mandatory for server mode.** Every tool's default working directory. Missing / not a directory → exit 2 on stderr. Not needed with `--help` or `--list-tools`. |
 | `--read-only` | Default. Mutating tools are **not registered**, so they never appear in `tools/list`. |
-| `--allow-write` | Registers the mutating tools (issue/PR/label/reaction writes, workflow dispatch, repo archive, branch delete, and the git write tools: fetch, pull, branch, worktree, commit, push, post-merge cleanup, forge branch cleanup). |
+| `--allow-write` | Registers the mutating tools (issue/PR/label/reaction/milestone writes, workflow dispatch, repo archive, branch delete, and the git write tools: fetch, pull, branch, worktree, commit, push, post-merge cleanup, forge branch cleanup). |
 | `--list-tools` | Prints the tool list for the current mode and exits 0. |
 | `--help` | Usage, exit 0. |
 
@@ -43,13 +43,13 @@ argument; they receive the resolved absolute path.
 
 stdout carries JSON-RPC only in server mode; `--help` and `--list-tools` print their
 text to stdout and exit. Diagnostics go to stderr. `FOUR_GIT_LEGACY_TOOLS=1`
-also applies to the MCP entry (legacy profile: 70 tools instead of 44). Both counts
+also applies to the MCP entry (legacy profile: 73 tools instead of 47). Both counts
 are registry totals: read-only mode — the default — registers only the non-mutating
 ones (18 of 44, 30 of 70 with the legacy profile).
 `Tool.Result` is mapped to a single text block — `title`, `metadata` and
 `attachments` are dropped (no MCP channel for them on a call result).
 
-## Tools (44 default · 70 with legacy profile)
+## Tools (47 default · 73 with legacy profile)
 
 > **Legacy provider tools:** the provider-specific `gh_*`, `gitlab_*` and `forgejo_*` tools that
 > **duplicate** `forge_*` / `issue_list` (issue + PR create/list/view/close/comments/review/merge,
@@ -90,7 +90,7 @@ the `remote` line is omitted. Detached HEAD reports the 7-char short OID. Pass
 
 All eight are classified mutating: in read-only mode (the MCP default) they are not registered.
 `forge_branch_cleanup` is a forge tool, but it is listed here with the branch tools it belongs to
-and is not counted among the 24 forge-agnostic tools below.
+and is not counted among the 27 forge-agnostic tools below.
 `add`/`remove`/`delete`-style actions print one line; list output (`git_worktree list`,
 `forge_branch_cleanup`) is a header plus one line per entry. Each action refuses the states that
 are unsafe for it (see below) instead of guessing; `git_fetch` only touches remote-tracking refs
@@ -171,7 +171,7 @@ host gets no credentials. Network git commands are killed after 120 s.
   use it when a repo's issues live somewhere other than its forge. An unrecognised host
   returns `No issue backend for <host>.` as a plain string, not an error.
 
-### Forge-agnostic tools (24)
+### Forge-agnostic tools (27)
 
 Every `forge_*` tool detects GitHub, GitLab or Forgejo from `git remote get-url origin`;
 an optional `backend` overrides detection and `repo` overrides the detection target. Where a
@@ -184,10 +184,11 @@ entries (`limit`) and the pagination caps, which are marked when they cut; never
 - `forge_issue_close` — close an issue with an optional comment; GitHub reports zombie issues
   (merged PR, issue still open), Forgejo reports whether a merged PR references the issue.
   GitLab → `not supported yet`
-- `forge_issue_create` — create an issue; validates labels/assignees first, any unknown value
-  aborts before anything is created
-- `forge_issue_edit` — replace the title and/or body of an issue (at least one is required); labels
-  and assignees stay. GitHub `gh api PATCH`, Forgejo `PATCH /issues/{n}`, GitLab `PUT /issues/{iid}`
+- `forge_issue_create` — create an issue; validates labels/assignees (and `milestone`, a title or
+  id, GitHub/Forgejo) first, any unknown value aborts before anything is created
+- `forge_issue_edit` — replace the title, body and/or milestone of an issue (at least one is
+  required; `milestone` is a title, an id or `none` to clear, GitHub/Forgejo only); labels and
+  assignees stay. GitHub `gh api PATCH`, Forgejo `PATCH /issues/{n}`, GitLab `PUT /issues/{iid}`
   (`description`). Mutating: only registered with `--allow-write`
 - `forge_issue_get` — read one issue: state, labels, full body, comment count
 - `forge_issue_comment_list` — comments with their full text (date/author line, body indented below), newest N
@@ -241,6 +242,20 @@ entries (`limit`) and the pagination caps, which are marked when they cut; never
   max 400), timestamps/ANSI stripped, 16 000 chars per job. Forgejo 17+ reads jobs and logs via
   `actions/runs/{id}/jobs` + `actions/jobs/{id}/logs`; on 15.x the tool shows the job states (from
   `actions/tasks`) and the run link. GitLab → not supported
+- `forge_milestone_list` — milestones one line each: id, title, state, due date, open/closed issue
+  counts, description head; `state` open (default) / closed / all. With `milestone` (title or id)
+  it lists that milestone's issues instead (`state` default all; GitHub filters out PRs). The id is
+  the GitHub `number` / the Forgejo `id`. GitLab → not supported
+- `forge_milestone_create` — create a milestone: `title`, `description`, `due` (`YYYY-MM-DD`, midnight
+  UTC, or ISO 8601). Refuses a title that exists in any state (case-insensitive) and titles that look
+  like an id or `none`, so title resolution stays unambiguous. Mutating: only with `--allow-write`
+- `forge_milestone_edit` — edit `title`, `description`, `due` (`none` clears; GitHub only, the
+  Forgejo API cannot clear it) and `state` (open/closed) of a milestone given by title or id.
+  Mutating: only with `--allow-write`
+
+  Milestone arguments resolve an exact title first (then case-insensitive), then a bare number as
+  the id; no match or several matches is a one-line error naming the candidates, and nothing is
+  written.
 
 **Work through open review points since a date** (#129):
 
