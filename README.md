@@ -490,20 +490,48 @@ on every call — no opencode restart needed after editing it.
   from the remote, so a GitHub or unknown repo never receives a GitLab token.
 - Requests never follow a redirect; a moved instance returns a one-line error instead.
 - Values read from the file never enter `process.env`.
-- A project `.env` is **not** read — a cloned repository must not be able to redirect a token.
-- An exported variable overrides the file for the same key.
+- A project `.env` is **not** read; only the opt-in token file below can supply a token, and it never supplies a URL — a cloned repository cannot redirect a token to another host.
+- An exported variable overrides the file for the same key (the per-repo token file still wins for the token).
 - The unlabelled pair `GITLAB_HOST` + `GITLAB_TOKEN` still works as one entry.
 - A bare `GITLAB_TOKEN` without any `GITLAB_HOST[_<NAME>]` is a **gitlab.com-only** default:
   it is never sent to a self-hosted host.
+
+#### Per-repo token file
+
+A project access token per repository is read from the repo's worktree root (`git rev-parse --show-toplevel`):
+
+```text
+<repo-root>/.local/opencode/gitlab-<label>.token
+```
+
+`<label>` is the lowercase `<NAME>` of the matching `GITLAB_HOST_<NAME>` entry — e.g.
+`GITLAB_HOST_SCALE=gitlab.scale.sc` → `.local/opencode/gitlab-scale.token`. The unlabelled
+`GITLAB_HOST` entry (and the bare `GITLAB_TOKEN` gitlab.com default) use `gitlab.token`.
+The file holds a single token (whitespace-trimmed). The host entry must still exist so the
+origin hostname can be matched and the API base taken from it; its `GITLAB_TOKEN_<NAME>`
+line can be omitted when every repo on that host supplies its own file.
+
+Token precedence for the origin host, highest first:
+
+1. `<repo-root>/.local/opencode/gitlab-<label>.token`
+2. exported `GITLAB_TOKEN_<NAME>` (or `GITLAB_TOKEN`)
+3. `~/.config/four-git/secrets.env`
+
+The file only supplies the token: the API base always comes from the host entry (or the
+fixed `https://gitlab.com` default), never from the file, and the token is sent only to the
+origin remote's host. A file with group or world permissions (`mode & 077` non-zero) is
+refused with a message naming the file, never the token; `chmod 600` it. Two repos on the
+same host can therefore use different tokens.
 
 #### Troubleshooting
 
 | Message | Fix |
 |---|---|
 | `No GitLab token for <host> (set GITLAB_HOST_<NAME>=<host> + GITLAB_TOKEN_<NAME> …)` | Add a pair for that host. The hostname must equal the one in `git remote get-url origin`. |
-| `No GitLab token for <host> (set GITLAB_TOKEN_<NAME>)` | The host is configured but its token line is missing or empty. |
+| `No GitLab token for <host> (set GITLAB_TOKEN_<NAME>)` | The host is configured but its token line is missing or empty (and no per-repo token file exists). |
 | `GitLab host <host> configured more than once (…)` | Two names point at the same host — delete one pair. |
 | `GitLab not configured (no origin remote with a host)` | The repo has no `origin`, or its URL has no host. |
+| `Refusing GitLab token file <path>: group/world permissions — chmod 600 it` | The per-repo token file is group/world-accessible. Run `chmod 600 <path>`. |
 | `HTTP 302 redirect to … not followed — fix GITLAB_HOST` | Set `GITLAB_HOST_<NAME>` to the final URL (e.g. `https://` instead of `http://`, or the new domain). |
 | `HTTP 401` / `HTTP 403` | Token expired, revoked, or missing the `api` scope. |
 
