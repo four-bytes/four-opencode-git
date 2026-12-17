@@ -9,7 +9,12 @@ import {
   isForgejoHost,
   remoteHostname,
 } from './forgejo-utils';
-import { getGitLabProjectId, gitlabVars, isGitLabHost } from './gitlab-utils';
+import {
+  encodeGitlabProjectPath,
+  getGitLabProjectId,
+  gitlabVars,
+  isGitLabHost,
+} from './gitlab-utils';
 
 export const BACKENDS = ['github', 'gitlab', 'forgejo'] as const;
 export type Backend = (typeof BACKENDS)[number];
@@ -123,7 +128,7 @@ export interface ForgeContext {
   backend: Backend;
   remoteUrl: string | null;
   hostname: string | null;
-  /** owner/repo (github/forgejo) or url-encoded group/project (gitlab). */
+  /** owner/repo (github/forgejo) or url-encoded group/subgroup/project (gitlab). */
   repo: string | null;
 }
 
@@ -158,6 +163,8 @@ export async function resolveForgeContext(
   if (!repo) {
     return { ok: false, message: `Could not determine ${backend} repository from origin remote.` };
   }
+  // GitLab API paths need the full path encoded (`group/subgroup/project`).
+  if (backend === 'gitlab') repo = encodeGitlabProjectPath(repo);
 
   return { ok: true, ctx: { backend, remoteUrl, hostname: remoteHostname(remoteUrl), repo } };
 }

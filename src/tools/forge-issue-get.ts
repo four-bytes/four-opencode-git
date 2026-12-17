@@ -5,6 +5,7 @@ import { tool } from '@opencode-ai/plugin';
 import { resolveForgeContext, type Backend } from '../lib/forge-resolver';
 import { getGhIssue } from './gh-issue-view';
 import { getForgejoIssue } from './forgejo-issue-view';
+import { getGitlabIssue } from '../lib/gitlab-issues';
 import { logDebugEvent } from '../lib/debug-logger';
 
 export const forgeIssueGetTool = tool({
@@ -30,10 +31,9 @@ export const forgeIssueGetTool = tool({
 
       logDebugEvent('forge_issue_get.target', { backend, repo: target });
 
-      if (backend === 'gitlab') return 'GitLab issue view is not supported yet.';
-      return backend === 'forgejo'
-        ? getForgejoIssue(target!, issueNum, cwd)
-        : getGhIssue(target!, issueNum, cwd);
+      if (backend === 'forgejo') return getForgejoIssue(target!, issueNum, cwd);
+      if (backend === 'gitlab') return getGitlabIssue(target!, issueNum, cwd);
+      return getGhIssue(target!, issueNum, cwd);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       logDebugEvent('forge_issue_get.error', { error: msg });

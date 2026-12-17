@@ -1,5 +1,24 @@
 # HISTORY — four-opencode-git
 
+## 0.19.0 — GitLab issue and label backend (#141)
+- `forge_issue_create`, `forge_issue_get`, `forge_issue_comment_create`, `forge_issue_comment_list`,
+  `issue_list` and the `forge_label_*` tools now work on GitLab, including self-hosted hosts
+  (`gitlab.scale.sc`). Shared helpers in `src/lib/gitlab-issues.ts`; every call goes through the
+  existing `gitlabApi` config/token lookup (#82), no second token path.
+- Nested group paths (`group/subgroup/project`) are kept whole and URL-encoded
+  (`group%2Fsubgroup%2Fproject`) in the API path, from the origin remote and from `repo` overrides.
+- `forge_issue_create`: validates label names against the project before the POST (unknown label
+  aborts, nothing created), sends `description`/`labels`; milestone is refused on GitLab.
+- `forge_issue_get`: iid, title, state, labels, assignees, full description, comment count
+  (`user_notes_count`, falling back to counting non-system notes), URL.
+- `forge_issue_comment_create` / `_list`: issue notes endpoint; system notes filtered; full text
+  never truncated; up to 10 pages of 100 notes marked when truncated.
+- Labels: `forge_label_list` / `_create` (GitLab gets the leading `#` colour) / `_apply` / `_remove`
+  validate labels first and apply/remove on issues (`add_labels` / `remove_labels`).
+- Tests: `tests/gitlab-issues.test.ts` against a fake GitLab API (bounded, no network) with
+  `GITLAB_HOST_SCALE`/`GITLAB_TOKEN_SCALE` from `secrets.env`, nested paths and all tools.
+- Tool counts unchanged: 47 default (19 read-only), 73 legacy (31 read-only).
+
 ## 0.18.0 — forge milestone tools (#136)
 - New `forge_milestone_list` (read-only): milestones one line each (id, title, state, due date,
   open/closed counts, description head), `state` filter; with `milestone` the issues of that

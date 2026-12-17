@@ -20,11 +20,12 @@ afterAll(() => {
 });
 
 describe('forge_issue_get', () => {
-  it('reports GitLab issue view as not supported yet', async () => {
+  it('reports missing GitLab config rather than an unsupported backend', async () => {
     const output = await forgeIssueGetTool.execute(
       { issue: 1, backend: 'gitlab', repo: 'g/p' },
       ctx as any
     );
-    expect(output).toContain('not supported');
+    expect(output).toContain('GitLab not configured');
+    expect(output).not.toContain('not supported');
   });
 });

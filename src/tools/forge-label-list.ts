@@ -4,7 +4,7 @@
 import { tool } from '@opencode-ai/plugin';
 import { resolveForgeContext, type Backend } from '../lib/forge-resolver';
 import { getForgejoConfig } from '../lib/forgejo-utils';
-import { getGitLabConfig } from '../lib/gitlab-utils';
+import { decodeGitlabProjectPath, getGitLabConfig } from '../lib/gitlab-utils';
 import {
   formatLabelList,
   listForgejoLabels,
@@ -54,7 +54,8 @@ export const forgeLabelListTool = tool({
         labels = listed.labels;
       }
 
-      return formatLabelList(repo!, backend, labels);
+      const displayRepo = backend === 'gitlab' ? decodeGitlabProjectPath(repo!) : repo!;
+      return formatLabelList(displayRepo, backend, labels);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       logDebugEvent('forge_label_list.error', { error: msg });

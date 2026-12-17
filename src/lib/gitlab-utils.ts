@@ -182,20 +182,100 @@ export function getGitLabConfig(
   return result;
 }
 
-/** Get project ID from current repo's remote origin */
-export async function getGitLabProjectId(cwd: string): Promise<string | null> {
-  try {
-    const proc = Bun.spawn(['git', 'remote', 'get-url', 'origin'], { cwd, stdout: 'pipe' });
-    const url = (await new Response(proc.stdout).text()).trim();
-    // Extract: <EMAIL_1>:group/project.git → group/project
-    const match = url.match(/[/:]([^/]+\/[^.]+?)(?:\.git)?$/);
-    if (match) {
-      return encodeURIComponent(match[1]);
+/**
+ * Full GitLab project path from a remote URL, without `.git` and without the
+ * configured base subpath: nested groups (`group/subgroup/project`) are kept
+ * whole. Handles `https://host/a/b/c.git`, `ssh://git@host:2222/a/b/c.git` and
+ * `git@host:a/b/c.git`. Returns null when fewer than two segments exist.
+ * Exported for testing.
+ */
+export function gitlabProjectFromRemoteUrl(
+  remoteUrl: string | null,
+  baseUrl?: string
+): string | null {
+  if (!remoteUrl) return null;
+  const trimmed = remoteUrl.trim();
+  let rawPath: string;
+  if (trimmed.includes('://')) {
+    try {
+      rawPath = new URL(trimmed).pathname;
+    } catch {
+      return null;
     }
-    return null;
-  } catch {
-    return null;
+  } else {
+    const scp = trimmed.match(/^[^@]+@[^:]+:(.+)$/);
+    if (!scp) return null;
+    rawPath = scp[1]!;
   }
+
+  let path = rawPath.replace(/^\/+/, '').replace(/\/+$/, '').replace(/\.git$/, '');
+  if (baseUrl) {
+    try {
+      const basePath = new URL(baseUrl).pathname.replace(/^\/+/, '').replace(/\/+$/, '');
+      if (basePath && (path === basePath || path.startsWith(`${basePath}/`))) {
+        path = path.slice(basePath.length).replace(/^\/+/, '');
+      }
+    } catch {
+      // An unparseable base URL cannot strip a subpath; keep the remote path.
+    }
+  }
+
+  const parts = path.split('/').filter((p) => p !== '');
+  if (parts.length < 2) return null;
+  // Decode each segment so the caller encodes exactly once.
+  return parts
+    .map((p) => {
+      try {
+        return decodeURIComponent(p);
+      } catch {
+        return p;
+      }
+    })
+    .join('/');
+}
+
+/**
+ * Encode a project path for the GitLab API (`group/sub/project` →
+ * `group%2Fsub%2Fproject`). A numeric project id and an already-encoded path
+ * (no literal `/`) are returned unchanged. Exported for testing.
+ */
+export function encodeGitlabProjectPath(project: string): string {
+  if (!project.includes('/')) return project;
+  let decoded = project;
+  try {
+    decoded = decodeURIComponent(project);
+  } catch {
+    // Keep the input when it is not valid percent-encoding.
+  }
+  return encodeURIComponent(decoded);
+}
+
+/** `group%2Fsub%2Fproject` → `group/sub/project`; never throws. */
+export function decodeGitlabProjectPath(project: string): string {
+  try {
+    return decodeURIComponent(project);
+  } catch {
+    return project;
+  }
+}
+
+/** Full project path from the current repo's origin, or null. */
+export function gitlabProjectFromRemote(cwd: string): string | null {
+  const url = originUrl(cwd);
+  if (!url) return null;
+  const hostname = remoteHostname(url);
+  let base: string | undefined;
+  if (hostname) {
+    const entry = collectGitLabHosts(gitlabVars()).entries.find((e) => e.hostname === hostname);
+    base = entry?.base;
+  }
+  return gitlabProjectFromRemoteUrl(url, base);
+}
+
+/** Get project ID (url-encoded full path) from current repo's remote origin */
+export async function getGitLabProjectId(cwd: string): Promise<string | null> {
+  const path = gitlabProjectFromRemote(cwd);
+  return path ? encodeGitlabProjectPath(path) : null;
 }
 
 /** Call GitLab v4 API. `path` starts with `projects/...`. */

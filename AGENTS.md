@@ -3,7 +3,7 @@
 ## Pointer
 - Meta-repo: `~/four-opencode-plugins/`
 - Repo: `four-bytes/four-opencode-git`
-- Package: `@four-bytes/four-opencode-git` v0.18.0
+- Package: `@four-bytes/four-opencode-git` v0.19.0
 - Build: `bun run build` → `dist/four-opencode-git.js`
 - Test: `bun test`
 
@@ -105,6 +105,13 @@ review lines of `forge_pr_status` route GitLab to `src/lib/gitlab-discussions.ts
 (`GET …/merge_requests/:iid/discussions`, `PUT …/discussions/:id?resolved=true`,
 `POST …/discussions/:id/notes`, `GET …/approvals`), all through `gitlabApi` (host-bound token, no
 redirects). System notes are dropped; the discussion id is the thread handle.
+
+### GitLab issue and label backend (#141)
+`forge_issue_create`, `forge_issue_get`, `forge_issue_comment_create`/`_list`, `issue_list` and the
+`forge_label_*` tools work on GitLab, including self-hosted hosts (`gitlab.scale.sc`), reusing the
+existing GitLab host/token config (#82) and `gitlabApi`. Shared helpers in `src/lib/gitlab-issues.ts`.
+Nested group paths are URL-encoded (`group%2Fsubgroup%2Fproject`). Labels are validated before
+create/apply/remove; GitLab `forge_issue_create` refuses a milestone; labels apply to issues only.
 
 ### GitLab (4 tools)
 - `gitlab_mr_create` — create merge request

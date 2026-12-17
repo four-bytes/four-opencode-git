@@ -53,12 +53,12 @@ describe('resolveForgeContext', () => {
     expect(resolved.ctx.repo).toBe('a/b');
   });
 
-  it('honours a GitLab backend + repo override', async () => {
+  it('honours a GitLab backend + repo override and URL-encodes it', async () => {
     const resolved = await resolveForgeContext(tempDir(), { backend: 'gitlab', repo: 'g/p' });
     expect(resolved.ok).toBe(true);
     if (!resolved.ok) return;
     expect(resolved.ctx.backend).toBe('gitlab');
-    expect(resolved.ctx.repo).toBe('g/p');
+    expect(resolved.ctx.repo).toBe('g%2Fp');
   });
 
   it('reports no backend for a directory that is not a git repo', async () => {

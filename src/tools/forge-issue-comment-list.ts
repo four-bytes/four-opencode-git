@@ -5,6 +5,7 @@ import { tool } from '@opencode-ai/plugin';
 import { resolveForgeContext, type Backend } from '../lib/forge-resolver';
 import { runGh } from '../lib/gh-utils';
 import { listForgejoIssueComments } from './forgejo-issue-comments';
+import { listGitlabIssueComments } from '../lib/gitlab-issues';
 import { formatCommentBlock } from '../lib/comment-text';
 import { logDebugEvent } from '../lib/debug-logger';
 
@@ -48,7 +49,7 @@ async function listGhIssueComments(repo: string, issueNum: number, limit: number
 
 export const forgeIssueCommentListTool = tool({
   description:
-    'Read the comments on an issue (or PR) of the current repo regardless of forge. Detects GitHub/Forgejo from the origin remote (override with `backend`); each comment as a date/author line followed by its full text (never truncated), newest N.',
+    'Read the comments on an issue (or PR) of the current repo regardless of forge. Detects GitHub/Forgejo/GitLab from the origin remote (override with `backend`); each comment as a date/author line followed by its full text (never truncated), newest N.',
   args: {
     issue: tool.schema.number().describe('Issue or PR number'),
     limit: tool.schema.number().optional().describe('How many of the most recent comments to show (default: 10)'),
@@ -69,10 +70,9 @@ export const forgeIssueCommentListTool = tool({
       if (!resolved.ok) return resolved.message;
       const { backend, repo: target } = resolved.ctx;
 
-      if (backend === 'gitlab') return 'GitLab issue comments are not supported yet.';
-      return backend === 'forgejo'
-        ? listForgejoIssueComments(target!, issueNum, limit, cwd)
-        : listGhIssueComments(target!, issueNum, limit, cwd);
+      if (backend === 'forgejo') return listForgejoIssueComments(target!, issueNum, limit, cwd);
+      if (backend === 'gitlab') return listGitlabIssueComments(target!, issueNum, limit, cwd);
+      return listGhIssueComments(target!, issueNum, limit, cwd);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       logDebugEvent('forge_issue_comment_list.error', { error: msg });

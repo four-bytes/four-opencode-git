@@ -4,7 +4,7 @@
 import { tool } from '@opencode-ai/plugin';
 import { resolveForgeContext, type Backend } from '../lib/forge-resolver';
 import { forgejoApi, getForgejoConfig } from '../lib/forgejo-utils';
-import { getGitLabConfig, gitlabApi } from '../lib/gitlab-utils';
+import { decodeGitlabProjectPath, getGitLabConfig, gitlabApi } from '../lib/gitlab-utils';
 import { isValidColor } from '../lib/forge-labels';
 import { runGh } from '../lib/gh-utils';
 import { logDebugEvent } from '../lib/debug-logger';
@@ -59,14 +59,16 @@ export const forgeLabelCreateTool = tool({
       } else {
         const cfg = getGitLabConfig(cwd);
         if (!cfg.ok) return cfg.message;
+        // GitLab expects the colour with a leading `#`; the unified arg omits it.
         const result = await gitlabApi(`projects/${repo}/labels`, cfg.config, {
           method: 'POST',
-          body: payload,
+          body: { ...payload, color: `#${color}` },
         });
         if (!result.ok) return `Error creating label: ${result.error}`;
       }
 
-      return `✓ Created label "${name}" (#${color}) in ${repo}`;
+      const displayRepo = backend === 'gitlab' ? decodeGitlabProjectPath(repo!) : repo;
+      return `✓ Created label "${name}" (#${color}) in ${displayRepo}`;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       logDebugEvent('forge_label_create.error', { error: msg });
