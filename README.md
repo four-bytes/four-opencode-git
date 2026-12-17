@@ -375,10 +375,9 @@ The `forgejo_*` tools (and `issue_list` on a Forgejo remote) talk to the Forgejo
 (`/api/v1`). They need one API token per Forgejo instance. No `fj` / `tea` CLI is required.
 
 Gitea is supported through the same Forgejo-compatible API: point `FORGEJO_HOST_<NAME>` /
-`FORGEJO_TOKEN_<NAME>` at the Gitea instance and it works unchanged. Detection is still
-static by default. Set `FOUR_GIT_AUTO_DETECT_SELF_HOSTED=1` to opt into bounded, read-only,
-credential-free probing of unknown self-hosted hosts (`/api/v1/version` then
-`/api/v4/version`, cached per host). Default is off.
+`FORGEJO_TOKEN_<NAME>` at the Gitea instance and it works unchanged. Self-hosted detection
+is on by default: on an unknown host the plugin probes bounded, read-only, credential-free
+endpoints (`/api/v1/version` then `/api/v4/version`, cached per host).
 
 #### 1. Create a token in Forgejo
 
@@ -486,42 +485,62 @@ base with port / subpath such as `https://gitlab.example.com:3000/gitlab`. The f
 on every call — no opencode restart needed after editing it.
 
 - The `origin` remote's **hostname** (https or ssh remote, ports ignored) selects exactly one
-  entry. The token is sent **only** to that entry's configured base — never to a host taken
-  from the remote, so a GitHub or unknown repo never receives a GitLab token.
+  entry. When a host entry exists the token is sent **only** to that entry's configured base;
+  without a host entry the API base is `https://<origin hostname>`. The token is never sent
+  to a host other than the origin remote's.
 - Requests never follow a redirect; a moved instance returns a one-line error instead.
 - Values read from the file never enter `process.env`.
-- A project `.env` is **not** read; only the opt-in token file below can supply a token, and it never supplies a URL — a cloned repository cannot redirect a token to another host.
+- A project `.env` is **not** read; only the per-repo token file below can supply a token, and it never supplies a URL — a cloned repository cannot redirect a token to another host.
 - An exported variable overrides the file for the same key (the per-repo token file still wins for the token).
 - The unlabelled pair `GITLAB_HOST` + `GITLAB_TOKEN` still works as one entry.
 - A bare `GITLAB_TOKEN` without any `GITLAB_HOST[_<NAME>]` is a **gitlab.com-only** default:
   it is never sent to a self-hosted host.
+
+#### Detection order
+
+Every forge tool resolves the backend through one shared resolver, in this order:
+
+1. **Configured host entries** from the environment merged with `secrets.env` (an exported
+   variable wins per key; `GITLAB_*`/`FORGEJO_*` pairs).
+2. **Per-repo token file** `<repo-root>/.local/opencode/gitlab*.token`: its presence marks
+   the repo as GitLab. The host still comes only from the `origin` remote.
+3. **Endpoint probe** on an unknown host, on by default and cached per host: bounded,
+   read-only and credential-free (`/api/v1/version`, then `/api/v4/version`). A 401 from
+   `/api/v4/version` with a GitLab-specific response header or body also counts as GitLab.
 
 #### Per-repo token file
 
 A project access token per repository is read from the repo's worktree root (`git rev-parse --show-toplevel`):
 
 ```text
+<repo-root>/.local/opencode/gitlab.token
 <repo-root>/.local/opencode/gitlab-<label>.token
 ```
 
-`<label>` is the lowercase `<NAME>` of the matching `GITLAB_HOST_<NAME>` entry — e.g.
-`GITLAB_HOST_SCALE=gitlab.scale.sc` → `.local/opencode/gitlab-scale.token`. The unlabelled
+No `GITLAB_HOST_*`/`GITLAB_TOKEN_*` host entry is required when every repo supplies its own
+file: the API base is `https://<origin hostname>` from the origin remote. Without a host
+entry, `gitlab.token` is accepted directly, and a single `gitlab-<label>.token` is accepted
+when it is the only candidate; several labelled token files are refused with a clear error
+(never guess which token belongs to which host).
+
+When a matching host entry exists, `<label>` is the lowercase `<NAME>` of that entry — e.g.
+`GITLAB_HOST_SCALE=gitlab.scale.sc` → `.local/opencode/gitlab-scale.token`; the unlabelled
 `GITLAB_HOST` entry (and the bare `GITLAB_TOKEN` gitlab.com default) use `gitlab.token`.
-The file holds a single token (whitespace-trimmed). The host entry must still exist so the
-origin hostname can be matched and the API base taken from it; its `GITLAB_TOKEN_<NAME>`
-line can be omitted when every repo on that host supplies its own file.
+The API base still comes from the host entry in that case. The file holds a single token
+(whitespace-trimmed); its `GITLAB_TOKEN_<NAME>` line can be omitted when every repo on
+that host supplies its own file.
 
 Token precedence for the origin host, highest first:
 
-1. `<repo-root>/.local/opencode/gitlab-<label>.token`
+1. `<repo-root>/.local/opencode/gitlab-<label>.token` (or the no-host-entry file above)
 2. exported `GITLAB_TOKEN_<NAME>` (or `GITLAB_TOKEN`)
 3. `~/.config/four-git/secrets.env`
 
-The file only supplies the token: the API base always comes from the host entry (or the
-fixed `https://gitlab.com` default), never from the file, and the token is sent only to the
-origin remote's host. A file with group or world permissions (`mode & 077` non-zero) is
-refused with a message naming the file, never the token; `chmod 600` it. Two repos on the
-same host can therefore use different tokens.
+The file only supplies the token: the API base always comes from the host entry, the
+fixed `https://gitlab.com` default, or `https://<origin hostname>`, never from the file,
+and the token is sent only to the origin remote's host. A file with group or world
+permissions (`mode & 077` non-zero) is refused with a message naming the file, never the
+token; `chmod 600` it. Two repos on the same host can therefore use different tokens.
 
 #### Troubleshooting
 
@@ -532,6 +551,7 @@ same host can therefore use different tokens.
 | `GitLab host <host> configured more than once (…)` | Two names point at the same host — delete one pair. |
 | `GitLab not configured (no origin remote with a host)` | The repo has no `origin`, or its URL has no host. |
 | `Refusing GitLab token file <path>: group/world permissions — chmod 600 it` | The per-repo token file is group/world-accessible. Run `chmod 600 <path>`. |
+| `GitLab token files: multiple candidates in <dir> (…)` | Several `gitlab-<label>.token` files exist without a host entry. Keep one or add `gitlab.token`. |
 | `HTTP 302 redirect to … not followed — fix GITLAB_HOST` | Set `GITLAB_HOST_<NAME>` to the final URL (e.g. `https://` instead of `http://`, or the new domain). |
 | `HTTP 401` / `HTTP 403` | Token expired, revoked, or missing the `api` scope. |
 

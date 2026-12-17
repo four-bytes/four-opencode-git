@@ -3,13 +3,12 @@
 
 import { tool } from '@opencode-ai/plugin';
 import { runGh, resolveRepo } from '../lib/gh-utils';
-import { getGitLabConfig, getGitLabProjectId, gitlabApi, gitlabVars } from '../lib/gitlab-utils';
-import { forgejoApi, forgejoVars, getForgejoConfig, getForgejoRepo } from '../lib/forgejo-utils';
+import { getGitLabConfig, getGitLabProjectId, gitlabApi } from '../lib/gitlab-utils';
+import { forgejoApi, getForgejoConfig, getForgejoRepo } from '../lib/forgejo-utils';
 import {
   BACKENDS,
-  getRemoteUrl,
   noBackendMessage,
-  resolveBackendWithSelfHosted,
+  resolveForgeBackend,
   type Backend,
 } from '../lib/forge-resolver';
 import { normalizeGitLabIssues } from './gitlab-issue-list';
@@ -253,12 +252,7 @@ export const issueListTool = tool({
         return `Error: Invalid state "${state}". Must be "open", "closed", or "all".`;
       }
 
-      const remoteUrl = await getRemoteUrl(cwd);
-      const backend = await resolveBackendWithSelfHosted(
-        remoteUrl,
-        { ...process.env, ...forgejoVars(), ...gitlabVars() },
-        override
-      );
+      const { backend, remoteUrl } = await resolveForgeBackend(cwd, { backend: override });
       if (!backend) {
         return noBackendMessage(remoteUrl);
       }
