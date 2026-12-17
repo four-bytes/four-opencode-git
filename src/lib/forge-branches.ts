@@ -22,7 +22,7 @@ export interface RemoteBranch {
 export interface MergedHead {
   /** PR/MR number (GitLab: iid). */
   number: number;
-  /** Head commit the PR/MR was merged with. */
+  /** Head commit the PR/MR was merged with (the source branch tip). */
   sha: string;
 }
 
@@ -36,7 +36,12 @@ export interface ForgeBranchApi {
   /** `timeoutMs` bounds the call, `signal` aborts it (default: the API's own behaviour). */
   defaultBranch(timeoutMs?: number, signal?: AbortSignal): Promise<Result<string>>;
   listBranches(): Promise<Result<{ branches: RemoteBranch[]; truncated: boolean }>>;
-  /** Branch name → merged PRs/MRs from the same repository with that head. */
+  /**
+   * Head commit sha → merged PRs/MRs from the same repository with exactly that
+   * head. Keyed by the commit, never by the source branch name: Forgejo rewrites
+   * `head.ref` to `refs/pull/<n>/head` once the branch was deleted, and GitLab
+   * keeps MRs after the source branch is gone.
+   */
   mergedHeads(): Promise<Result<{ heads: Map<string, MergedHead[]>; truncated: boolean }>>;
   /**
    * Branch names an open PR/MR still uses as its head. Fails closed: only a PR/MR known to
@@ -50,11 +55,13 @@ const ok = <T>(value: T): Result<T> => ({ ok: true, value });
 const fail = <T>(error: string): Result<T> => ({ ok: false, error });
 const msg = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
-function addHead(map: Map<string, MergedHead[]>, name: unknown, head: MergedHead): void {
-  if (typeof name !== 'string' || name === '' || !head.sha) return;
-  const list = map.get(name) ?? [];
-  list.push(head);
-  map.set(name, list);
+function addHead(map: Map<string, MergedHead[]>, sha: unknown, number: unknown): void {
+  if (typeof sha !== 'string' || sha === '') return;
+  const n = Number(number);
+  if (!Number.isFinite(n) || n <= 0) return;
+  const list = map.get(sha) ?? [];
+  list.push({ number: n, sha });
+  map.set(sha, list);
 }
 
 /** `feat/x y` → `feat/x%20y`: each path segment encoded, slashes kept (GitHub/Forgejo routes). */
@@ -105,7 +112,7 @@ function githubApi(repo: string, cwd: string): ForgeBranchApi {
         for (const pr of prs) {
           // Only PRs known to come from this repository; unknown counts as a fork.
           if (pr?.isCrossRepository !== false) continue;
-          addHead(heads, pr?.headRefName, { number: Number(pr?.number), sha: String(pr?.headRefOid ?? '') });
+          addHead(heads, pr?.headRefOid, pr?.number);
         }
         return ok({ heads, truncated: prs.length >= GH_PR_LIMIT });
       } catch (err) {
@@ -141,6 +148,19 @@ function githubApi(repo: string, cwd: string): ForgeBranchApi {
   };
 }
 
+/** Same repository check for a Forgejo PR; unknown/missing counts as a fork. */
+function sameForgejoRepo(pr: any): boolean {
+  const headName = pr?.head?.repo?.full_name;
+  const baseName = pr?.base?.repo?.full_name;
+  if (typeof headName === 'string' && headName !== '' && typeof baseName === 'string' && baseName !== '' && headName === baseName) {
+    return true;
+  }
+  const headId = pr?.head?.repo_id;
+  const baseId = pr?.base?.repo_id;
+  if (typeof headId === 'number' && headId > 0 && typeof baseId === 'number' && baseId > 0) return headId === baseId;
+  return false;
+}
+
 const FORGEJO_PAGES = 10;
 const FORGEJO_PAGE_SIZE = 50;
 
@@ -174,11 +194,8 @@ function forgejoBranchApi(repo: string, cwd: string): Result<ForgeBranchApi> {
       const heads = new Map<string, MergedHead[]>();
       for (const pr of list) {
         if (pr?.merged !== true) continue;
-        // Unknown head repo (deleted fork: null) counts as a fork, never as this repository.
-        const headRepo = pr?.head?.repo?.full_name;
-        const sameRepo = typeof headRepo === 'string' && headRepo !== '' && headRepo === pr?.base?.repo?.full_name;
-        if (!sameRepo) continue;
-        addHead(heads, pr?.head?.ref, { number: Number(pr?.number), sha: String(pr?.head?.sha ?? '') });
+        if (!sameForgejoRepo(pr)) continue;
+        addHead(heads, pr?.head?.sha, pr?.number);
       }
       return ok({ heads, truncated: list.length >= FORGEJO_PAGES * FORGEJO_PAGE_SIZE });
     },
@@ -191,6 +208,7 @@ function forgejoBranchApi(repo: string, cwd: string): Result<ForgeBranchApi> {
         const headRepo = pr?.head?.repo?.full_name;
         const fork = typeof headRepo === 'string' && headRepo !== '' && headRepo !== pr?.base?.repo?.full_name;
         if (!fork && typeof pr?.head?.ref === 'string') names.add(pr.head.ref);
+        if (!fork && typeof pr?.head?.label === 'string' && pr.head.label !== '') names.add(pr.head.label);
       }
       return ok({ names, truncated: list.length >= FORGEJO_PAGES * FORGEJO_PAGE_SIZE });
     },
@@ -249,10 +267,18 @@ function gitlabBranchApi(project: string, cwd: string): Result<ForgeBranchApi> {
       if (!r.ok) return r;
       const heads = new Map<string, MergedHead[]>();
       for (const mr of r.value.items) {
+        if (mr?.state !== undefined && mr.state !== 'merged') continue;
         // Same project only: both ids known and equal; a missing id counts as a fork.
         const source = mr?.source_project_id;
         if (typeof source !== 'number' || source !== mr?.target_project_id) continue;
-        addHead(heads, mr?.source_branch, { number: Number(mr?.iid), sha: String(mr?.sha ?? '') });
+        // `sha` is the MR diff head (source branch tip); fall back to diff_refs.head_sha.
+        const sha =
+          typeof mr?.sha === 'string' && mr.sha !== ''
+            ? mr.sha
+            : typeof mr?.diff_refs?.head_sha === 'string'
+              ? mr.diff_refs.head_sha
+              : '';
+        addHead(heads, sha, mr?.iid);
       }
       return ok({ heads, truncated: r.value.truncated });
     },

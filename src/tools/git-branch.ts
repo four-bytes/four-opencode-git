@@ -28,11 +28,12 @@ async function forgeApi(cwd: string): Promise<{ ok: true; api: ForgeBranchApi } 
   return api.ok ? { ok: true, api: api.value } : { ok: false, error: api.error };
 }
 
-/** A merged PR/MR whose head is exactly `sha`, or null. */
-async function mergedPrFor(api: ForgeBranchApi, name: string, sha: string): Promise<number | null> {
+/** A merged PR/MR whose head commit is exactly `sha`, or null. Keyed by sha, never branch name. */
+async function mergedPrFor(api: ForgeBranchApi, sha: string): Promise<number | null> {
+  if (!sha) return null;
   const merged = await api.mergedHeads();
   if (!merged.ok) return null;
-  return merged.value.heads.get(name)?.find((h) => h.sha === sha)?.number ?? null;
+  return merged.value.heads.get(sha)?.find((h) => h.sha === sha)?.number ?? null;
 }
 
 async function create(cwd: string, name: string, from: string, doSwitch: boolean): Promise<string> {
@@ -72,10 +73,10 @@ async function deleteLocal(cwd: string, name: string, getApi: () => ReturnType<t
   const plain = await git(['branch', '--delete', '--quiet', name], cwd);
   if (plain.ok) return { ok: true, text: 'locally (merged)' };
   // Not merged by ancestry (squash/rebase merge): only when the forge confirms a merged
-  // PR/MR whose head is exactly this branch's tip — nothing unmerged is ever lost.
+  // PR/MR whose head commit is exactly this branch's tip — nothing unmerged is ever lost.
   const tip = (await git(['rev-parse', `refs/heads/${name}`], cwd)).stdout;
   const api = await getApi();
-  const pr = api.ok ? await mergedPrFor(api.api, name, tip) : null;
+  const pr = api.ok ? await mergedPrFor(api.api, tip) : null;
   if (pr === null || !api.ok) {
     return { ok: false, text: `${name} is not merged and no merged PR/MR has its head ${short(tip)} — nothing deleted` };
   }
@@ -107,7 +108,7 @@ async function deleteRemote(cwd: string, name: string, remote: string, api: Forg
   if (open.value.names.has(name)) return { ok: false, text: `${name} is the head of an open PR/MR on ${api.backend} — deleting it would close it` };
   if (open.value.truncated) return { ok: false, text: `open PR/MR list on ${api.backend} is truncated — cannot rule out an open PR/MR on ${name}` };
 
-  const pr = await mergedPrFor(api, name, branch.sha);
+  const pr = await mergedPrFor(api, branch.sha);
   // The containment check needs the forge's current default tip, not a stale tracking ref
   // (a rewound default branch would otherwise vouch for an unmerged branch).
   const refreshed = pr === null ? await fetchRemote(cwd, remote, def.value) : { ok: true as const };
@@ -164,7 +165,7 @@ export async function removeBranch(cwd: string, name: string, remoteToo: boolean
 
 export const gitBranchTool = tool({
   description:
-    'Create, switch or delete a branch; one line of output. create: new branch from a ref (default HEAD), never tracking it; switch:true also checks it out. switch: local branch, or a new one tracking <remote>/<name>; refuses on uncommitted changes to tracked files. delete: never the current, a checked-out or a default branch (main/master/origin HEAD), never -D blindly — a branch not merged by ancestry is deleted only when the forge reports a merged PR/MR with exactly its head (squash merges). remote:true also deletes the branch on the forge (GitHub, GitLab, Forgejo via API with the configured host token) when a merged PR/MR has its head or it is contained in the default branch; protected branches are refused.',
+    'Create, switch or delete a branch; one line of output. create: new branch from a ref (default HEAD), never tracking it; switch:true also checks it out. switch: local branch, or a new one tracking <remote>/<name>; refuses on uncommitted changes to tracked files. delete: never the current, a checked-out or a default branch (main/master/origin HEAD), never -D blindly — a branch not merged by ancestry is deleted only when the forge reports a merged PR/MR with exactly its head commit (squash/rebase merges). remote:true also deletes the branch on the forge (GitHub, GitLab, Forgejo via API with the configured host token) when a merged PR/MR has exactly its head commit or it is contained in the default branch; protected branches are refused.',
   args: {
     action: tool.schema.enum(['create', 'switch', 'delete']).describe('create | switch | delete'),
     name: tool.schema.string().describe('Branch name'),

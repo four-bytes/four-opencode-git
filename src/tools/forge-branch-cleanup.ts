@@ -18,8 +18,8 @@ export interface CleanupCandidate {
 /**
  * Pure: which remote branches are safe to delete. Never the default branch, never
  * a protected one; a branch qualifies when a merged PR/MR has exactly its head
- * (squash/rebase merges included) or when `contained(sha)` says it is in the
- * default branch. Exported for tests.
+ * commit (squash/rebase merges included) or when `contained(sha)` says it is in
+ * the default branch. Exported for tests.
  */
 export function selectCleanup(
   branches: RemoteBranch[],
@@ -44,7 +44,7 @@ export function selectCleanup(
       openCount++;
       continue;
     }
-    const pr = heads.get(b.name)?.find((h) => h.sha === b.sha);
+    const pr = b.sha ? heads.get(b.sha)?.find((h) => h.sha === b.sha) : undefined;
     if (pr) candidates.push({ name: b.name, sha: b.sha, reason: `merged ${prRef(pr.number)}` });
     else if (b.sha && contained(b.sha)) candidates.push({ name: b.name, sha: b.sha, reason: `contained in ${defaultBranch}` });
     else kept++;
@@ -66,13 +66,13 @@ export function needsAncestryCheck(
       !b.protected &&
       !openHeads.has(b.name) &&
       b.sha !== '' &&
-      !heads.get(b.name)?.some((h) => h.sha === b.sha)
+      !heads.get(b.sha)?.some((h) => h.sha === b.sha)
   );
 }
 
 export const forgeBranchCleanupTool = tool({
   description:
-    'Find (dry_run, the default) or delete merged remote branches on GitHub, GitLab or Forgejo. A branch qualifies when a merged PR/MR from the same repository has exactly its head commit (squash merges included) or when its head is contained in the default branch (checked locally after a fetch --prune). Never the default branch, a protected branch or the head branch of an open PR/MR (from this repository; an incomplete open list refuses deletion). remote_name must point to the same repository as origin. Deletion goes through the forge API with the configured host token (GitHub: gh); the matching remote-tracking refs are removed locally. One line per branch. Replaces gh_branch_cleanup.',
+    'Find (dry_run, the default) or delete merged remote branches on GitHub, GitLab or Forgejo. A branch qualifies when a merged PR/MR from the same repository has exactly its head commit (squash/rebase merges included) or when its head is contained in the default branch (checked locally after a fetch --prune). Never the default branch, a protected branch or the head branch of an open PR/MR (from this repository; an incomplete open list refuses deletion). remote_name must point to the same repository as origin. Deletion goes through the forge API with the configured host token (GitHub: gh); the matching remote-tracking refs are removed locally. One line per branch. Replaces gh_branch_cleanup.',
   args: {
     dry_run: tool.schema.boolean().optional().describe('List only, delete nothing (default: true)'),
     limit: tool.schema.number().optional().describe('Delete at most this many branches in one run (default: 100)'),
