@@ -215,6 +215,24 @@ describe('formatGitlabIssueComments', () => {
     expect(limited).not.toContain('alice:');
   });
 
+  it('picks the newest comment even when the raw notes arrive newest-first', () => {
+    const newestFirst = [
+      { id: 3, author: { username: 'carol' }, created_at: '2026-06-12T12:00:00Z', body: 'newest' },
+      { id: 2, author: { username: 'bob' }, created_at: '2026-06-11T12:00:00Z', body: 'middle' },
+      { id: 1, author: { username: 'alice' }, created_at: '2026-06-10T12:00:00Z', body: 'oldest' },
+    ];
+
+    const out = formatGitlabIssueComments(newestFirst, 56, 1);
+    expect(out).toContain('GITLAB COMMENTS — #56 — last 1 of 3');
+    expect(out).toContain('  2026-06-12 carol:\n    newest');
+    expect(out).not.toContain('bob:');
+    expect(out).not.toContain('alice:');
+
+    const all = formatGitlabIssueComments(newestFirst, 56, 10);
+    expect(all.indexOf('alice:')).toBeLessThan(all.indexOf('bob:'));
+    expect(all.indexOf('bob:')).toBeLessThan(all.indexOf('carol:'));
+  });
+
   it('says none when there are no user comments', () => {
     expect(formatGitlabIssueComments([], 56, 10)).toBe('GITLAB COMMENTS — #56 — none');
     expect(formatGitlabIssueComments([NOTES[0]], 56, 10)).toBe('GITLAB COMMENTS — #56 — none');
@@ -395,9 +413,11 @@ describe('forge_issue_comment_list on GitLab', () => {
     { id: 3, author: { username: 'bob' }, created_at: '2026-06-11T12:00:00Z', body: 'newest comment' },
   ];
 
+  const NOTES_URL = `${API}/issues/56/notes?per_page=100&page=1&sort=desc&order_by=created_at`;
+
   it('reads notes in one page, filters system notes and applies the limit', async () => {
     const { ctx } = setup();
-    const calls = stubFetch((url) => (url === `${API}/issues/56/notes?per_page=100&page=1` ? NOTES : []));
+    const calls = stubFetch((url) => (url === NOTES_URL ? NOTES : []));
 
     const out = await forgeIssueCommentListTool.execute({ issue: 56, limit: 1 }, ctx);
 
@@ -406,6 +426,26 @@ describe('forge_issue_comment_list on GitLab', () => {
     expect(out).not.toContain('alice');
     expect(out).not.toContain('labeled');
     expect(calls).toHaveLength(1);
+    expect(calls[0]!.url).toBe(NOTES_URL);
+  });
+
+  it('returns the newest of three comments when GitLab serves them newest-first', async () => {
+    const { ctx } = setup();
+    const newestFirst = [
+      { id: 30, author: { username: 'carol' }, created_at: '2026-06-12T12:00:00Z', body: 'newest comment' },
+      { id: 20, author: { username: 'bob' }, created_at: '2026-06-11T12:00:00Z', body: 'middle comment' },
+      { id: 10, author: { username: 'alice' }, created_at: '2026-06-10T12:00:00Z', body: 'oldest comment' },
+    ];
+    const calls = stubFetch((url) => (url === NOTES_URL ? newestFirst : []));
+
+    const out = await forgeIssueCommentListTool.execute({ issue: 56, limit: 1 }, ctx);
+
+    expect(out).toStartWith('GITLAB COMMENTS — #56 — last 1 of 3');
+    expect(out).toContain('  2026-06-12 carol:\n    newest comment');
+    expect(out).not.toContain('bob');
+    expect(out).not.toContain('alice');
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.url).toBe(NOTES_URL);
   });
 
   it('stops at 10 pages and marks a truncated note list', async () => {
@@ -422,7 +462,10 @@ describe('forge_issue_comment_list on GitLab', () => {
 
     expect(calls).toHaveLength(10);
     expect(calls.map((c) => c.url)).toEqual(
-      Array.from({ length: 10 }, (_, i) => `${API}/issues/56/notes?per_page=100&page=${i + 1}`)
+      Array.from(
+        { length: 10 },
+        (_, i) => `${API}/issues/56/notes?per_page=100&page=${i + 1}&sort=desc&order_by=created_at`
+      )
     );
     expect(out).toContain('(note list truncated)');
   });

@@ -167,6 +167,32 @@ describe('forgejo_issue_comments', () => {
     expect(formatForgejoIssueComments([], 5, 10)).toBe('FORGEJO COMMENTS — #5 — none');
   });
 
+  it('picks the newest comment from an unsorted or newest-first raw list', () => {
+    const newestFirst = [...COMMENTS].reverse();
+    const limited = formatForgejoIssueComments(newestFirst, 5, 1);
+    expect(limited).toBe(
+      ['FORGEJO COMMENTS — #5 — last 1 of 3', '', '  2026-06-03 carol:', '    third'].join('\n')
+    );
+    const all = formatForgejoIssueComments([COMMENTS[2]!, COMMENTS[0]!, COMMENTS[1]!], 5, 10);
+    expect(all.indexOf('alice:')).toBeLessThan(all.indexOf('bob:'));
+    expect(all.indexOf('bob:')).toBeLessThan(all.indexOf('carol:'));
+  });
+
+  it('returns the newest of three comments with limit 1 through the fake Forgejo', async () => {
+    await withForgejo(
+      (req) => (req.url === `${API}/issues/5/comments` ? { json: [...COMMENTS].reverse() } : undefined),
+      async (calls) => {
+        const out = await forgejoIssueCommentsTool.execute({ issue: 5, limit: 1 }, ctx(REPO));
+        expect(out).toBe(
+          ['FORGEJO COMMENTS — #5 — last 1 of 3', '', '  2026-06-03 carol:', '    third'].join('\n')
+        );
+        expect(out).not.toContain('alice');
+        expect(out).not.toContain('bob');
+        expect(calls).toHaveLength(1);
+      }
+    );
+  });
+
   it('reads the comment list in one request', async () => {
     await withForgejo(
       (req) => (req.url === `${API}/issues/5/comments` ? { json: COMMENTS } : undefined),
