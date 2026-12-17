@@ -2,7 +2,7 @@
 // Copyright (c) 2025-2026 Four Bytes
 
 import { tool } from '@opencode-ai/plugin';
-import { formatCommentBlock } from '../lib/comment-text';
+import { formatCommentBlock, sortCommentsAscending } from '../lib/comment-text';
 import {
   forgejoApi,
   getForgejoConfig,
@@ -19,7 +19,7 @@ import { logDebugEvent } from '../lib/debug-logger';
  * followed by its full body indented below (#128: never truncated). Pure — exported for testing.
  */
 export function formatForgejoIssueComments(raw: unknown, issue: number, limit: number): string {
-  const all = Array.isArray(raw) ? raw : [];
+  const all = sortCommentsAscending(Array.isArray(raw) ? raw : []);
   if (all.length === 0) return `FORGEJO COMMENTS — #${issue} — none`;
 
   const shown = all.slice(-limit);

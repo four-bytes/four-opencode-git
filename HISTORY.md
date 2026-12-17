@@ -1,5 +1,19 @@
 # HISTORY — four-opencode-git
 
+## 0.23.1 — forge_issue_comment_list limit returns the newest comments (#152)
+- All three comment formatters (`formatGhIssueComments`, `formatGitlabIssueComments`,
+  `formatForgejoIssueComments`) now sort comments chronologically ascending by `created_at`
+  before slicing `slice(-limit)`, so `limit` always selects the newest N comments regardless
+  of the API's raw order. A shared `sortCommentsAscending` helper in `src/lib/comment-text.ts`
+  keeps the logic in one place; displayed order stays oldest-first within the shown window,
+  headers (`last X of Y`) and the `none` wording are unchanged.
+- GitLab `listGitlabIssueComments` requests newest-first pages with
+  `sort=desc&order_by=created_at` on the notes URL, so the 10-page bound keeps the newest notes.
+- New tests on all three fake forges: GitLab (URL assertions, newest-first three-comment
+  `limit: 1`, system-note filtering), Forgejo (unsorted list and three-comment `limit: 1`),
+  GitHub (formatter sort test plus tool execute through a mocked `runGh` returning three
+  comments).
+
 ## 0.23.0 — forge_pr_merge for GitLab merge requests (#150)
 - `forge_pr_merge` now supports GitLab: `PUT projects/<enc>/merge_requests/<iid>/merge`
   with `merge` (the project's merge method decides), `squash` (`squash: true`, refused with

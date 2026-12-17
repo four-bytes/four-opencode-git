@@ -7,7 +7,7 @@
  * are validated before a create, like the other providers.
  */
 
-import { formatCommentBlock } from './comment-text';
+import { formatCommentBlock, sortCommentsAscending } from './comment-text';
 import { findUnknownLabels, listGitlabLabels } from './forge-labels';
 import {
   decodeGitlabProjectPath,
@@ -188,7 +188,9 @@ export function formatGitlabIssueComments(
   limit: number,
   truncated = false
 ): string {
-  const all = (Array.isArray(raw) ? raw : []).filter((note: any) => note?.system !== true);
+  const all = sortCommentsAscending(
+    (Array.isArray(raw) ? raw : []).filter((note: any) => note?.system !== true)
+  );
   if (all.length === 0) return `GITLAB COMMENTS — #${issue} — none`;
 
   const shown = all.slice(-limit);
@@ -221,7 +223,7 @@ export async function listGitlabIssueComments(
   let truncated = false;
   for (let page = 1; page <= GITLAB_NOTE_PAGES; page++) {
     const result = await gitlabApi(
-      `projects/${projectId}/issues/${issueNum}/notes?per_page=100&page=${page}`,
+      `projects/${projectId}/issues/${issueNum}/notes?per_page=100&page=${page}&sort=desc&order_by=created_at`,
       cfg.config
     );
     if (!result.ok) return `Error reading comments on #${issueNum}: ${result.error}`;

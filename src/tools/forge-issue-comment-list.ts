@@ -6,12 +6,12 @@ import { resolveForgeContext, type Backend } from '../lib/forge-resolver';
 import { runGh } from '../lib/gh-utils';
 import { listForgejoIssueComments } from './forgejo-issue-comments';
 import { listGitlabIssueComments } from '../lib/gitlab-issues';
-import { formatCommentBlock } from '../lib/comment-text';
+import { formatCommentBlock, sortCommentsAscending } from '../lib/comment-text';
 import { logDebugEvent } from '../lib/debug-logger';
 
 /** Newest `limit` GitHub comments, each as a date/author line plus its full text (#128). Pure — exported for testing. */
 export function formatGhIssueComments(raw: unknown, issue: number, limit: number): string {
-  const all = Array.isArray(raw) ? raw : [];
+  const all = sortCommentsAscending(Array.isArray(raw) ? raw : []);
   if (all.length === 0) return `GH COMMENTS — #${issue} — none`;
   const shown = all.slice(-limit);
   const header =
