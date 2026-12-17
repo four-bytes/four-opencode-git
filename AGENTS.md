@@ -3,7 +3,7 @@
 ## Pointer
 - Meta-repo: `~/four-opencode-plugins/`
 - Repo: `four-bytes/four-opencode-git`
-- Package: `@four-bytes/four-opencode-git` v0.22.0
+- Package: `@four-bytes/four-opencode-git` v0.23.0
 - Build: `bun run build` → `dist/four-opencode-git.js`
 - Test: `bun test`
 
@@ -105,6 +105,14 @@ review lines of `forge_pr_status` route GitLab to `src/lib/gitlab-discussions.ts
 (`GET …/merge_requests/:iid/discussions`, `PUT …/discussions/:id?resolved=true`,
 `POST …/discussions/:id/notes`, `GET …/approvals`), all through `gitlabApi` (host-bound token, no
 redirects). System notes are dropped; the discussion id is the thread handle.
+
+### GitLab MR merge (#150)
+`forge_pr_merge` on GitLab calls `PUT projects/<enc>/merge_requests/<iid>/merge` (`merge`,
+`squash`, `fast-forward-only`), maps `delete_branch` to `should_remove_source_branch` and
+project settings to clear errors (squash "Do not allow", rebase needed for fast-forward,
+threads must be resolved, pipelines must succeed). Same refusals as GitHub/Forgejo: MR not
+open, conflicts, open human threads. `rebase: true` runs `PUT …/rebase` only when asked.
+Helpers in `src/tools/gitlab-mr-merge.ts`.
 
 ### GitLab issue and label backend (#141)
 `forge_issue_create`, `forge_issue_get`, `forge_issue_comment_create`/`_list`, `issue_list` and the

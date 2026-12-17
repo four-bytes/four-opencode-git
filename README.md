@@ -228,7 +228,12 @@ entries (`limit`) and the pagination caps, which are marked when they cut; never
 - `forge_pr_review` — fetch reviews + review comments (Forgejo bundles them into
   `forge_pr_comments`); GitLab → not supported yet
 - `forge_pr_merge` — merge (default: squash + delete branch); refuses closed/conflicted PRs,
-  blocked merges and open human threads — bot findings never block
+  blocked merges and open human threads — bot findings never block. GitHub: squash/merge/rebase.
+  GitLab: `merge` (project merge method decides), `squash` (refused when the project says
+  "Do not allow"), `fast-forward-only` (needs the project's fast-forward merge method);
+  `delete_branch` maps to `should_remove_source_branch`; project settings map to clear errors
+  (squash not allowed, rebase needed for fast-forward, threads must be resolved, pipelines
+  must succeed); `rebase: true` runs `PUT …/rebase` first when needed (only when asked)
 - `forge_pr_close` — close a PR without merging, with an optional comment; GitLab → not
   supported yet
 - `forge_label_list` — labels normalized to `name  #color  description`
