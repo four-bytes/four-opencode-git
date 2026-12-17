@@ -17,21 +17,29 @@ their Zod → JSON-Schema conversion must share one `zod` instance, otherwise ev
 `.describe()` silently disappears.
 
 ```jsonc
-// claude mcp add four-git -s user -- bun /path/to/four-opencode-git/dist/mcp.js --root /path/to/repo
+// claude mcp add four-git -s user -- bun /path/to/four-opencode-git/dist/mcp.js --client claude --root /path/to/repo
 // or mcpServers in a client config:
 "four-git": {
   "command": "bun",
-  "args": ["/path/to/four-opencode-git/dist/mcp.js", "--root", "/path/to/repo"]
+  "args": ["/path/to/four-opencode-git/dist/mcp.js", "--client", "claude", "--root", "/path/to/repo"]
 }
 ```
 
 | Flag | Meaning |
 |---|---|
 | `--root <dir>` | **Mandatory for server mode.** Every tool's default working directory. Missing / not a directory → exit 2 on stderr. Not needed with `--help` or `--list-tools`. |
+| `--client <name>` | Client token profile: `claude` or `opencode` (default `opencode`). Also read from `FOUR_GIT_CLIENT` when the flag is absent; the explicit flag wins. Selects the fixed per-repo token directory `.local/<client>/` (`claude` → `.local/claude`, `opencode` → `.local/opencode`); there is no free path input and no fallback to the other client's directory. An invalid flag value is a usage error (exit 2); an invalid `FOUR_GIT_CLIENT` is a configuration error. |
 | `--read-only` | Default. Mutating tools are **not registered**, so they never appear in `tools/list`. |
 | `--allow-write` | Registers the mutating tools (issue/PR/label/reaction/milestone writes, workflow dispatch, repo archive, branch delete, and the git write tools: fetch, pull, branch, worktree, commit, push, post-merge cleanup, forge branch cleanup). |
 | `--list-tools` | Prints the tool list for the current mode and exits 0. |
 | `--help` | Usage, exit 0. |
+
+The client profile chooses between the two fixed token directories `.local/claude` and
+`.local/opencode` (default `opencode`). Precedence is `--client` flag > `FOUR_GIT_CLIENT`
+env > `opencode`. If the selected directory has no token, lookup never falls back to the
+other client's directory; the missing-token error names the expected file
+(`<repo-root>/.local/<client>/gitlab.token` or
+`<repo-root>/.local/<client>/gitlab-<label>.token`).
 
 `--root` is a **default, not a sandbox**: every tool accepts an optional per-call
 `directory` argument that overrides it (#112) — absolute, or relative to `--root`.
@@ -502,37 +510,51 @@ Every forge tool resolves the backend through one shared resolver, in this order
 
 1. **Configured host entries** from the environment merged with `secrets.env` (an exported
    variable wins per key; `GITLAB_*`/`FORGEJO_*` pairs).
-2. **Per-repo token file** `<repo-root>/.local/opencode/gitlab*.token`: its presence marks
-   the repo as GitLab. The host still comes only from the `origin` remote.
+2. **Per-repo token file** `<repo-root>/.local/<client>/gitlab*.token`: its presence marks
+   the repo as GitLab. `<client>` is the selected profile (`claude` or `opencode`, default
+   `opencode`); only that directory is read. The host still comes only from the `origin`
+   remote.
 3. **Endpoint probe** on an unknown host, on by default and cached per host: bounded,
    read-only and credential-free (`/api/v1/version`, then `/api/v4/version`). A 401 from
    `/api/v4/version` with a GitLab-specific response header or body also counts as GitLab.
 
 #### Per-repo token file
 
-A project access token per repository is read from the repo's worktree root (`git rev-parse --show-toplevel`):
+A project access token per repository is read from the repo's worktree root (`git rev-parse --show-toplevel`).
+The client profile selects one fixed directory: `claude` → `.local/claude`,
+`opencode` → `.local/opencode` (default `opencode`). The MCP server takes `--client claude|opencode`;
+without the flag it reads `FOUR_GIT_CLIENT`, and an explicit flag wins. Only those two names are
+accepted; the value is never a free path, and the lookup never falls back to the other client's
+directory.
 
 ```text
-<repo-root>/.local/opencode/gitlab.token
-<repo-root>/.local/opencode/gitlab-<label>.token
+<repo-root>/.local/<client>/gitlab.token
+<repo-root>/.local/<client>/gitlab-<label>.token
 ```
+
+For a Claude Code MCP server the chosen directory is `.local/claude`, so Claude's token stays
+separate from opencode's `.local/opencode` token and each can be revoked independently.
 
 No `GITLAB_HOST_*`/`GITLAB_TOKEN_*` host entry is required when every repo supplies its own
 file: the API base is `https://<origin hostname>` from the origin remote. Without a host
 entry, `gitlab.token` is accepted directly, and a single `gitlab-<label>.token` is accepted
 when it is the only candidate; several labelled token files are refused with a clear error
-(never guess which token belongs to which host).
+(never guess which token belongs to which host). If the selected client's directory has no
+token, the error names the expected file, e.g.
+`<repo-root>/.local/claude/gitlab.token` or
+`<repo-root>/.local/claude/gitlab-<label>.token`.
 
 When a matching host entry exists, `<label>` is the lowercase `<NAME>` of that entry — e.g.
-`GITLAB_HOST_SCALE=gitlab.scale.sc` → `.local/opencode/gitlab-scale.token`; the unlabelled
-`GITLAB_HOST` entry (and the bare `GITLAB_TOKEN` gitlab.com default) use `gitlab.token`.
-The API base still comes from the host entry in that case. The file holds a single token
-(whitespace-trimmed); its `GITLAB_TOKEN_<NAME>` line can be omitted when every repo on
-that host supplies its own file.
+`GITLAB_HOST_SCALE=gitlab.scale.sc` → `.local/opencode/gitlab-scale.token` (or
+`.local/claude/gitlab-scale.token` for the `claude` profile); the unlabelled `GITLAB_HOST`
+entry (and the bare `GITLAB_TOKEN` gitlab.com default) use `gitlab.token`. The API base still
+comes from the host entry in that case. The file holds a single token (whitespace-trimmed);
+its `GITLAB_TOKEN_<NAME>` line can be omitted when every repo on that host supplies its own
+file.
 
 Token precedence for the origin host, highest first:
 
-1. `<repo-root>/.local/opencode/gitlab-<label>.token` (or the no-host-entry file above)
+1. `<repo-root>/.local/<client>/gitlab-<label>.token` (or the no-host-entry file above)
 2. exported `GITLAB_TOKEN_<NAME>` (or `GITLAB_TOKEN`)
 3. `~/.config/four-git/secrets.env`
 
@@ -546,8 +568,10 @@ token; `chmod 600` it. Two repos on the same host can therefore use different to
 
 | Message | Fix |
 |---|---|
-| `No GitLab token for <host> (set GITLAB_HOST_<NAME>=<host> + GITLAB_TOKEN_<NAME> …)` | Add a pair for that host. The hostname must equal the one in `git remote get-url origin`. |
-| `No GitLab token for <host> (set GITLAB_TOKEN_<NAME>)` | The host is configured but its token line is missing or empty (and no per-repo token file exists). |
+| `No GitLab token for <host> (set GITLAB_HOST_<NAME>=<host> + GITLAB_TOKEN_<NAME> …); expected token file: <repo-root>/.local/<client>/gitlab.token or <repo-root>/.local/<client>/gitlab-<label>.token` | Add a pair for that host, or create the expected token file for the selected client (`.local/claude` with `--client claude`, otherwise `.local/opencode`). The hostname must equal the one in `git remote get-url origin`. |
+| `No GitLab token for <host> (set GITLAB_TOKEN_<NAME>); expected token file: <repo-root>/.local/<client>/gitlab-<label>.token` | The host is configured but its token line is missing or empty, and the selected client's per-repo token file does not exist. Create the expected file or set the variable. |
+| `GitLab client profile "<value>" is invalid (FOUR_GIT_CLIENT must be claude or opencode)` | Set `FOUR_GIT_CLIENT` to `claude` or `opencode` (or pass `--client`); the value is a fixed profile name, never a path. |
+| `--client must be claude or opencode` | The MCP CLI flag only accepts `claude` or `opencode`. |
 | `GitLab host <host> configured more than once (…)` | Two names point at the same host — delete one pair. |
 | `GitLab not configured (no origin remote with a host)` | The repo has no `origin`, or its URL has no host. |
 | `Refusing GitLab token file <path>: group/world permissions — chmod 600 it` | The per-repo token file is group/world-accessible. Run `chmod 600 <path>`. |

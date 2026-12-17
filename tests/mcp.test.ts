@@ -7,7 +7,7 @@
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, chmodSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, chmodSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -24,6 +24,7 @@ import {
 } from '../src/mcp/adapter';
 import { tool } from '@opencode-ai/plugin';
 import { main } from '../src/mcp';
+import { parseArgs, USAGE } from '../src/mcp/args';
 import type { RootFs } from '../src/mcp/args';
 import { buildMcpServer } from '../src/mcp/server';
 
@@ -519,4 +520,141 @@ describe('mcp cli', () => {
     expect(listing).toContain('Withheld in read-only mode');
     expect(listing).toContain('forge_issue_create');
   });
+
+  test('parseArgs resolves the client profile: flag > FOUR_GIT_CLIENT > opencode', () => {
+    expect(parseArgs(['--root', repo], {}).client).toBe('opencode');
+    expect(parseArgs(['--root', repo, '--client', 'claude'], {}).client).toBe('claude');
+    expect(parseArgs(['--root', repo, '--client=claude'], {}).client).toBe('claude');
+    expect(parseArgs(['--root', repo, '--client', 'opencode'], {}).client).toBe('opencode');
+    expect(parseArgs(['--root', repo], { FOUR_GIT_CLIENT: 'claude' }).client).toBe('claude');
+    expect(parseArgs(['--root', repo], { FOUR_GIT_CLIENT: 'opencode' }).client).toBe('opencode');
+    expect(
+      parseArgs(['--root', repo, '--client', 'opencode'], { FOUR_GIT_CLIENT: 'claude' }).client
+    ).toBe('opencode');
+  });
+
+  test('rejects an invalid --client value with exit 2', async () => {
+    const separated = capture();
+    expect(await main(['--root', repo, '--client', 'nope'], separated.io)).toBe(2);
+    expect(separated.out.join('')).toBe('');
+    expect(separated.err.join('')).toContain('--client must be claude or opencode');
+
+    const inline = capture();
+    expect(await main(['--root', repo, '--client=nope'], inline.io)).toBe(2);
+    expect(inline.err.join('')).toContain('--client must be claude or opencode');
+  });
+
+  test('rejects an invalid FOUR_GIT_CLIENT with a configuration error, not a path', async () => {
+    const original = process.env.FOUR_GIT_CLIENT;
+    process.env.FOUR_GIT_CLIENT = 'not-a-client';
+    try {
+      const { io, out, err } = capture();
+      expect(await main(['--root', repo], io)).toBe(2);
+      expect(out.join('')).toBe('');
+      expect(err.join('')).toContain('FOUR_GIT_CLIENT');
+      expect(err.join('')).toContain('claude or opencode');
+    } finally {
+      if (original === undefined) delete process.env.FOUR_GIT_CLIENT;
+      else process.env.FOUR_GIT_CLIENT = original;
+    }
+  });
+
+  test('USAGE documents --client and FOUR_GIT_CLIENT', () => {
+    expect(USAGE).toContain('--client <name>');
+    expect(USAGE).toContain('FOUR_GIT_CLIENT');
+    expect(USAGE).toContain('.local/<client>/');
+  });
+
+  test(
+    '--client claude reads .local/claude in a real child process',
+    async () => {
+      const requests: Array<{ url: string; token: string | undefined }> = [];
+      const server = Bun.serve({
+        hostname: '127.0.0.1',
+        port: 0,
+        fetch(request) {
+          requests.push({
+            url: request.url,
+            token: request.headers.get('private-token') ?? undefined,
+          });
+          if (new URL(request.url).pathname.endsWith('/labels')) {
+            return Response.json([]);
+          }
+          return Response.json({ message: 'unexpected request' }, { status: 500 });
+        },
+      });
+      const childRepo = mkdtempSync(join(tmpdir(), 'four-git-mcp-client-'));
+      const xdg = mkdtempSync(join(tmpdir(), 'four-git-mcp-client-xdg-'));
+      try {
+        const base = `http://127.0.0.1:${server.port}`;
+        git(childRepo, 'init', '--quiet');
+        git(childRepo, 'remote', 'add', 'origin', `${base}/group/proj.git`);
+
+        const claudeDir = join(childRepo, '.local', 'claude');
+        const opencodeDir = join(childRepo, '.local', 'opencode');
+        mkdirSync(claudeDir, { recursive: true });
+        mkdirSync(opencodeDir, { recursive: true });
+        const claudeFile = join(claudeDir, 'gitlab-scale.token');
+        const opencodeFile = join(opencodeDir, 'gitlab-scale.token');
+        writeFileSync(claudeFile, 'glpat-child-claude\n');
+        writeFileSync(opencodeFile, 'glpat-child-opencode\n');
+        chmodSync(claudeFile, 0o600);
+        chmodSync(opencodeFile, 0o600);
+
+        mkdirSync(join(xdg, 'four-git'));
+        const secrets = join(xdg, 'four-git', 'secrets.env');
+        writeFileSync(secrets, '');
+        chmodSync(secrets, 0o600);
+
+        const env: Record<string, string> = {};
+        for (const [key, value] of Object.entries(process.env)) {
+          if (value === undefined) continue;
+          if (
+            key === 'FOUR_GIT_CLIENT' ||
+            key.startsWith('GITLAB_') ||
+            key.startsWith('FORGEJO_')
+          ) {
+            continue;
+          }
+          env[key] = value;
+        }
+        env.XDG_CONFIG_HOME = xdg;
+        env.GITLAB_HOST_SCALE = base;
+
+        const client = new Client({ name: 'four-git-mcp-client-test', version: '0.0.0' });
+        await client.connect(
+          new StdioClientTransport({
+            command: process.execPath,
+            args: [
+              join(import.meta.dir, '..', 'src', 'mcp.ts'),
+              '--client',
+              'claude',
+              '--root',
+              childRepo,
+            ],
+            env,
+            stderr: 'pipe',
+          }),
+        );
+        try {
+          const result = await client.callTool({ name: 'forge_label_list', arguments: {} });
+          const text = (result.content as { type: string; text: string }[])[0]!.text;
+          expect(result.isError).toBeUndefined();
+          expect(text).toContain('LABELS');
+          expect(text).toContain('group/proj [gitlab]');
+        } finally {
+          await client.close();
+        }
+
+        expect(requests.length).toBeGreaterThan(0);
+        expect(requests.every((r) => r.token === 'glpat-child-claude')).toBe(true);
+        expect(requests.every((r) => r.url.startsWith(`${base}/api/v4/`))).toBe(true);
+      } finally {
+        server.stop(true);
+        rmSync(childRepo, { recursive: true, force: true });
+        rmSync(xdg, { recursive: true, force: true });
+      }
+    },
+    30000,
+  );
 });

@@ -9,7 +9,12 @@ import { afterEach, describe, expect, it } from 'bun:test';
 import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { getGitLabConfig, gitlabProjectTokenFilename } from '../src/lib/gitlab-utils';
+import {
+  getGitLabConfig,
+  gitlabProjectTokenFilename,
+  hasGitlabProjectTokenFile,
+  listGitlabProjectTokenFiles,
+} from '../src/lib/gitlab-utils';
 import { getGitlabIssue } from '../src/lib/gitlab-issues';
 
 const HOST = 'https://gitlab.scale.sc';
@@ -37,9 +42,10 @@ function writeTokenFile(
   repo: string,
   token: string,
   mode = 0o600,
-  name = 'gitlab-scale.token'
+  name = 'gitlab-scale.token',
+  client = 'opencode'
 ): string {
-  const dir = join(repo, '.local', 'opencode');
+  const dir = join(repo, '.local', client);
   mkdirSync(dir, { recursive: true });
   const file = join(dir, name);
   writeFileSync(file, `${token}\n`);
@@ -248,5 +254,144 @@ describe('per-repo GitLab token file without a host entry (#145)', () => {
       ok: true,
       config: { token: 'glpat-from-file', host: 'https://gitlab.scale.sc:8443/gitlab' },
     });
+  });
+});
+
+describe('per-client token directory (#148)', () => {
+  it('reads .local/claude for FOUR_GIT_CLIENT=claude and .local/opencode by default', () => {
+    const xdg = secretsFile('GITLAB_HOST_SCALE=gitlab.scale.sc\n');
+    const repo = repoWithOrigin(REMOTE_A);
+    writeTokenFile(repo, 'glpat-opencode-token', 0o600, 'gitlab-scale.token', 'opencode');
+    writeTokenFile(repo, 'glpat-claude-token', 0o600, 'gitlab-scale.token', 'claude');
+
+    expect(getGitLabConfig(repo, { XDG_CONFIG_HOME: xdg, FOUR_GIT_CLIENT: 'claude' })).toEqual({
+      ok: true,
+      config: { token: 'glpat-claude-token', host: HOST },
+    });
+    expect(getGitLabConfig(repo, { XDG_CONFIG_HOME: xdg, FOUR_GIT_CLIENT: 'opencode' })).toEqual({
+      ok: true,
+      config: { token: 'glpat-opencode-token', host: HOST },
+    });
+    expect(getGitLabConfig(repo, { XDG_CONFIG_HOME: xdg })).toEqual({
+      ok: true,
+      config: { token: 'glpat-opencode-token', host: HOST },
+    });
+
+    expect(listGitlabProjectTokenFiles(repo, { FOUR_GIT_CLIENT: 'claude' })).toEqual([
+      'gitlab-scale.token',
+    ]);
+    expect(hasGitlabProjectTokenFile(repo, { FOUR_GIT_CLIENT: 'claude' })).toBe(true);
+    expect(listGitlabProjectTokenFiles(repo, { FOUR_GIT_CLIENT: 'opencode' })).toEqual([
+      'gitlab-scale.token',
+    ]);
+  });
+
+  it('rejects an invalid FOUR_GIT_CLIENT instead of treating it as a path', () => {
+    const xdg = secretsFile('GITLAB_HOST_SCALE=gitlab.scale.sc\n');
+    const repo = repoWithOrigin(REMOTE_A);
+    const secret = 'glpat-invalid-profile-secret';
+    writeTokenFile(repo, secret, 0o600, 'gitlab-scale.token', 'bogus');
+
+    const result = getGitLabConfig(repo, { XDG_CONFIG_HOME: xdg, FOUR_GIT_CLIENT: 'bogus' });
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.message).toContain('FOUR_GIT_CLIENT');
+      expect(result.message).toContain('claude or opencode');
+      expect(result.message).not.toContain(secret);
+    }
+    expect(listGitlabProjectTokenFiles(repo, { FOUR_GIT_CLIENT: 'bogus' })).toEqual([]);
+    expect(hasGitlabProjectTokenFile(repo, { FOUR_GIT_CLIENT: 'bogus' })).toBe(false);
+  });
+
+  it('does not fall back to the other client directory and names the expected host-entry file', async () => {
+    savedXdg = process.env.XDG_CONFIG_HOME;
+    const xdg = secretsFile('GITLAB_HOST_SCALE=gitlab.scale.sc\n');
+    process.env.XDG_CONFIG_HOME = xdg;
+    const repo = repoWithOrigin(REMOTE_A);
+    const secret = 'glpat-only-claude';
+    writeTokenFile(repo, secret, 0o600, 'gitlab-scale.token', 'claude');
+
+    const result = getGitLabConfig(repo, { XDG_CONFIG_HOME: xdg });
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.message).toContain('No GitLab token for ');
+      expect(result.message).toContain(join(repo, '.local', 'opencode', 'gitlab-scale.token'));
+      expect(result.message).not.toContain(secret);
+    }
+
+    const calls = stubFetch();
+    const out = await getGitlabIssue('session-v2%2Fsw6', 56, repo);
+    expect(out).toContain(join(repo, '.local', 'opencode', 'gitlab-scale.token'));
+    expect(out).not.toContain(secret);
+    expect(calls).toHaveLength(0);
+
+    const reverseRepo = repoWithOrigin(REMOTE_A);
+    writeTokenFile(reverseRepo, 'glpat-only-opencode', 0o600, 'gitlab-scale.token', 'opencode');
+    const reverse = getGitLabConfig(reverseRepo, {
+      XDG_CONFIG_HOME: xdg,
+      FOUR_GIT_CLIENT: 'claude',
+    });
+    expect(reverse.ok).toBe(false);
+    if (!reverse.ok) {
+      expect(reverse.message).toContain(
+        join(reverseRepo, '.local', 'claude', 'gitlab-scale.token')
+      );
+    }
+  });
+
+  it('does not fall back without a host entry and names the expected files', () => {
+    const xdg = secretsFile('');
+    const repo = repoWithOrigin(REMOTE_B);
+    const secret = 'glpat-claude-no-host';
+    writeTokenFile(repo, secret, 0o600, 'gitlab.token', 'claude');
+
+    const result = getGitLabConfig(repo, { XDG_CONFIG_HOME: xdg, FOUR_GIT_CLIENT: 'opencode' });
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.message).toContain('No GitLab token for ');
+      expect(result.message).toContain(join(repo, '.local', 'opencode', 'gitlab.token'));
+      expect(result.message).toContain(join(repo, '.local', 'opencode', 'gitlab-<label>.token'));
+      expect(result.message).not.toContain(secret);
+    }
+  });
+
+  it('names the expected token file for the selected client in both lookup paths', () => {
+    const repo = repoWithOrigin(REMOTE_B);
+
+    const noHost = getGitLabConfig(repo, {
+      XDG_CONFIG_HOME: secretsFile(''),
+      FOUR_GIT_CLIENT: 'claude',
+    });
+    expect(noHost.ok).toBe(false);
+    if (!noHost.ok) {
+      expect(noHost.message).toContain('No GitLab token for ');
+      expect(noHost.message).toContain(join(repo, '.local', 'claude', 'gitlab.token'));
+      expect(noHost.message).toContain(join(repo, '.local', 'claude', 'gitlab-<label>.token'));
+    }
+
+    const hostEntry = getGitLabConfig(repo, {
+      XDG_CONFIG_HOME: secretsFile('GITLAB_HOST_SCALE=gitlab.scale.sc\n'),
+      FOUR_GIT_CLIENT: 'claude',
+    });
+    expect(hostEntry.ok).toBe(false);
+    if (!hostEntry.ok) {
+      expect(hostEntry.message).toContain('No GitLab token for ');
+      expect(hostEntry.message).toContain(join(repo, '.local', 'claude', 'gitlab-scale.token'));
+    }
+  });
+
+  it('still enforces mode 600 on the claude token file', () => {
+    const xdg = secretsFile('GITLAB_HOST_SCALE=gitlab.scale.sc\n');
+    const repo = repoWithOrigin(REMOTE_A);
+    const secret = 'glpat-claude-mode-644';
+    const file = writeTokenFile(repo, secret, 0o644, 'gitlab-scale.token', 'claude');
+
+    const result = getGitLabConfig(repo, { XDG_CONFIG_HOME: xdg, FOUR_GIT_CLIENT: 'claude' });
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.message).toContain(file);
+      expect(result.message).toContain('chmod 600');
+      expect(result.message).not.toContain(secret);
+    }
   });
 });
