@@ -150,7 +150,8 @@ function forgejoRoutes(r: Repo, extra: Route = () => undefined): Route {
           ? {
               json: url.includes('page=1')
                 ? [
-                    { number: 7, merged: true, head: { ref: 'feat/squashed', sha: r.squashed, repo: { full_name: 'acme/widgets' } }, base: { repo: { full_name: 'acme/widgets' } } },
+                    // Forgejo rewrites head.ref to refs/pull/<n>/head when the head branch is deleted.
+                    { number: 7, merged: true, head: { ref: 'refs/pull/7/head', label: 'feat/squashed', sha: r.squashed, repo: { full_name: 'acme/widgets' } }, base: { repo: { full_name: 'acme/widgets' } } },
                     // Merged with an older head: the branch moved on, so it must stay.
                     { number: 5, merged: true, head: { ref: 'feat/open', sha: 'f'.repeat(40), repo: { full_name: 'acme/widgets' } }, base: { repo: { full_name: 'acme/widgets' } } },
                     // Closed without merge.
@@ -279,6 +280,112 @@ describe('git_branch delete on Forgejo', () => {
     expect(sh(r.work, 'rev-parse', 'feat/open')).toBe(r.open);
   });
 
+  it('deletes squash and rebase merges by exact head sha after Forgejo rewrote head.ref; mismatch stays', async () => {
+    const r = repo(`${FJ}/acme/widgets.git`);
+    secrets(`FORGEJO_HOST_T=${FJ}\nFORGEJO_TOKEN_T=fj-token\n`);
+    sh(r.work, 'switch', '-q', '-c', 'feat/rebase', 'main');
+    const rebase = commit(r.work, 'rb.txt', 'rebase');
+    sh(r.work, 'switch', '-q', 'main');
+    stubFetch((method, url) => {
+      if (method === 'GET' && url === FJ_API) return { json: { default_branch: 'main' } };
+      if (method === 'GET' && url.startsWith(`${FJ_API}/pulls?state=closed`)) {
+        return {
+          json: url.includes('page=1')
+            ? [
+                // Squash merge: source branch deleted, Forgejo rewrote head.ref.
+                { number: 71, merged: true, head: { ref: 'refs/pull/71/head', label: 'feat/squashed', sha: r.squashed, repo: { full_name: 'acme/widgets' } }, base: { repo: { full_name: 'acme/widgets' } } },
+                // Rebase merge: source branch deleted and label gone, sha is the only key.
+                { number: 72, merged: true, head: { ref: 'refs/pull/72/head', sha: rebase, repo: { full_name: 'acme/widgets' } }, base: { repo: { full_name: 'acme/widgets' } } },
+                // Same repository and branch label, but a different head sha: never delete.
+                { number: 73, merged: true, head: { ref: 'refs/pull/73/head', label: 'feat/open', sha: 'f'.repeat(40), repo: { full_name: 'acme/widgets' } }, base: { repo: { full_name: 'acme/widgets' } } },
+              ]
+            : [],
+        };
+      }
+      return undefined;
+    });
+    expect(await gitBranchTool.execute({ action: 'delete', name: 'feat/squashed' }, ctx(r.work))).toBe(
+      '✓ deleted feat/squashed locally (merged as #71)'
+    );
+    expect(await gitBranchTool.execute({ action: 'delete', name: 'feat/rebase' }, ctx(r.work))).toBe(
+      '✓ deleted feat/rebase locally (merged as #72)'
+    );
+    expect(await gitBranchTool.execute({ action: 'delete', name: 'feat/open' }, ctx(r.work))).toBe(
+      `✗ git_branch delete: feat/open is not merged and no merged PR/MR has its head ${r.open.slice(0, 7)} — nothing deleted`
+    );
+    expect(sh(r.work, 'rev-parse', 'feat/open')).toBe(r.open);
+  });
+
+  it('deletes merge-commit and fast-forward merged branches by ancestry', async () => {
+    const r = repo(`${FJ}/acme/widgets.git`);
+    sh(r.work, 'switch', '-q', '-c', 'feat/merge-commit', 'main');
+    commit(r.work, 'mc.txt', 'merge-commit');
+    sh(r.work, 'switch', '-q', 'main');
+    sh(r.work, 'merge', '-q', '--no-ff', '-m', 'merge feat/merge-commit', 'feat/merge-commit');
+    expect(await gitBranchTool.execute({ action: 'delete', name: 'feat/merge-commit' }, ctx(r.work))).toBe(
+      '✓ deleted feat/merge-commit locally (merged)'
+    );
+    expect(await gitBranchTool.execute({ action: 'delete', name: 'feat/contained' }, ctx(r.work))).toBe(
+      '✓ deleted feat/contained locally (merged)'
+    );
+  });
+
+  it('remote:true handles a deleted base branch, merge-commit containment and never a sha mismatch', async () => {
+    const r = repo(`${FJ}/acme/widgets.git`);
+    secrets(`FORGEJO_HOST_T=${FJ}\nFORGEJO_TOKEN_T=fj-token\n`);
+    sh(r.work, 'switch', '-q', '-c', 'feat/merge-commit', 'main');
+    const mergeCommit = commit(r.work, 'mc.txt', 'merge-commit');
+    sh(r.work, 'switch', '-q', 'main');
+    sh(r.work, 'merge', '-q', '--no-ff', '-m', 'merge feat/merge-commit', 'feat/merge-commit');
+    const newMain = sh(r.work, 'rev-parse', 'main');
+    sh(r.work, 'push', '-q', 'local', 'main', 'feat/merge-commit');
+    sh(r.work, 'fetch', '-q', 'local');
+    const calls = stubFetch((method, url) => {
+      if (method === 'GET' && url === FJ_API) return { json: { default_branch: 'main' } };
+      if (method === 'GET' && url.startsWith(`${FJ_API}/branches?`)) {
+        return {
+          json: url.includes('page=1')
+            ? [
+                { name: 'main', commit: { id: newMain }, protected: true },
+                // feat/squashed is already deleted on the forge.
+                { name: 'feat/merge-commit', commit: { id: mergeCommit }, protected: false },
+                { name: 'feat/open', commit: { id: r.open }, protected: false },
+              ]
+            : [],
+        };
+      }
+      if (method === 'GET' && url.startsWith(`${FJ_API}/pulls?state=closed`)) {
+        return {
+          json: url.includes('page=1')
+            ? [
+                { number: 81, merged: true, head: { ref: 'refs/pull/81/head', sha: r.squashed, repo: { full_name: 'acme/widgets' } }, base: { repo: { full_name: 'acme/widgets' } } },
+                { number: 82, merged: true, head: { ref: 'refs/pull/82/head', sha: 'f'.repeat(40), repo: { full_name: 'acme/widgets' } }, base: { repo: { full_name: 'acme/widgets' } } },
+              ]
+            : [],
+        };
+      }
+      if (method === 'GET' && url.startsWith(`${FJ_API}/pulls?state=open`)) return { json: [] };
+      if (method === 'DELETE' && url.startsWith(`${FJ_API}/branches/`)) return { status: 204 };
+      return undefined;
+    });
+    // Remote branch already deleted: local branch still deleted through the merged PR sha.
+    expect(await gitBranchTool.execute({ action: 'delete', name: 'feat/squashed', remote: true, remote_name: 'local' }, ctx(r.work))).toBe(
+      '✓ deleted feat/squashed locally (merged as #81) and on forgejo (already gone)'
+    );
+    // Merge commit: contained in main on the forge after refreshing local/main.
+    expect(await gitBranchTool.execute({ action: 'delete', name: 'feat/merge-commit', remote: true, remote_name: 'local' }, ctx(r.work))).toBe(
+      '✓ deleted feat/merge-commit locally (merged) and on forgejo (contained in main)'
+    );
+    // Mismatched head sha: remote branch refused, nothing deleted on the forge.
+    sh(r.work, 'branch', '-D', 'feat/open');
+    expect(await gitBranchTool.execute({ action: 'delete', name: 'feat/open', remote: true, remote_name: 'local' }, ctx(r.work))).toBe(
+      `✗ git_branch delete: feat/open on forgejo is not merged (no merged PR/MR with head ${r.open.slice(0, 7)}, not in main)`
+    );
+    expect(calls.filter((c) => c.method === 'DELETE').map((c) => c.url)).toEqual([
+      `${FJ_API}/branches/feat/merge-commit`,
+    ]);
+  });
+
   it('remote:true deletes on the forge only when merged or contained; protected/default refused', async () => {
     const r = repo(`${FJ}/acme/widgets.git`);
     secrets(`FORGEJO_HOST_T=${FJ}\nFORGEJO_TOKEN_T=fj-token\n`);
@@ -324,7 +431,7 @@ function gitlabRoutes(r: Repo): Route {
         : method === 'GET' && url.startsWith(`${GL_API}/merge_requests?state=merged`)
           ? {
               json: [
-                { iid: 12, source_branch: 'feat/squashed', sha: r.squashed, source_project_id: 1, target_project_id: 1 },
+                { iid: 12, state: 'merged', source_branch: 'feat/squashed', sha: r.squashed, source_project_id: 1, target_project_id: 1 },
                 { iid: 13, source_branch: 'feat/open', sha: r.open, source_project_id: 2, target_project_id: 1 },
                 // Missing source project id: unknown counts as a fork.
                 { iid: 14, source_branch: 'feat/open', sha: r.open, target_project_id: 1 },
@@ -369,6 +476,107 @@ describe('GitLab', () => {
   });
 });
 
+describe('GitLab self-hosted merged heads (#139)', () => {
+  const GL_SH = 'https://gitlab.scale.sc';
+  const GL_SH_API = `${GL_SH}/api/v4/projects/session-v2%2Fteam%2Fsw6`;
+
+  it('matches merged MRs by exact head sha with deleted/empty source branch and never on mismatch', async () => {
+    const r = repo('git@gitlab.scale.sc:session-v2/team/sw6.git');
+    secrets('GITLAB_HOST_SCALE=gitlab.scale.sc\nGITLAB_TOKEN_SCALE=glp-scale-token\n');
+    sh(r.work, 'switch', '-q', '-c', 'feat/rebase', 'main');
+    const rebase = commit(r.work, 'rb.txt', 'rebase');
+    sh(r.work, 'switch', '-q', 'main');
+    sh(r.work, 'switch', '-q', '-c', 'feat/merge', 'main');
+    const mergeCommit = commit(r.work, 'mc.txt', 'merge');
+    sh(r.work, 'switch', '-q', 'main');
+    sh(r.work, 'merge', '-q', '--no-ff', '-m', 'merge feat/merge', 'feat/merge');
+    sh(r.work, 'branch', 'feat/mismatch', r.open);
+    const calls = stubFetch((method, url) => {
+      if (method === 'GET' && url === GL_SH_API) return { json: { default_branch: 'main' } };
+      if (method === 'GET' && url.startsWith(`${GL_SH_API}/repository/branches?`)) {
+        return {
+          json: [
+            { name: 'main', commit: { id: sh(r.work, 'rev-parse', 'main') }, protected: true, default: true },
+            { name: 'feat/rebase', commit: { id: rebase }, protected: false },
+            { name: 'feat/merge', commit: { id: mergeCommit }, protected: false },
+            { name: 'feat/mismatch', commit: { id: r.open }, protected: false },
+          ],
+        };
+      }
+      if (method === 'GET' && url.startsWith(`${GL_SH_API}/merge_requests?state=merged`)) {
+        return {
+          json: [
+            // Source branch deleted on the forge; MR still exposes source_branch and its head sha.
+            { iid: 61, state: 'merged', source_branch: 'feat/squashed', sha: r.squashed, source_project_id: 7, target_project_id: 7 },
+            // Sha only: source branch metadata missing/empty.
+            { iid: 62, state: 'merged', source_branch: '', sha: rebase, source_project_id: 7, target_project_id: 7 },
+            // Matching source branch name but a different head sha: never delete.
+            { iid: 63, state: 'merged', source_branch: 'feat/mismatch', sha: 'f'.repeat(40), source_project_id: 7, target_project_id: 7 },
+            // Non-merged state returned by an unexpected instance: ignored.
+            { iid: 64, state: 'opened', source_branch: 'feat/mismatch', sha: r.open, source_project_id: 7, target_project_id: 7 },
+            // Fork MR ignored even with matching helper branch.
+            { iid: 65, state: 'merged', source_branch: 'feat/mismatch', sha: r.open, source_project_id: 8, target_project_id: 7 },
+          ],
+        };
+      }
+      if (method === 'GET' && url.startsWith(`${GL_SH_API}/merge_requests?state=opened`)) return { json: [] };
+      if (method === 'DELETE' && url.startsWith(`${GL_SH_API}/repository/branches/`)) return { status: 204 };
+      return undefined;
+    });
+    expect(await gitBranchTool.execute({ action: 'delete', name: 'feat/squashed' }, ctx(r.work))).toBe(
+      '✓ deleted feat/squashed locally (merged as !61)'
+    );
+    expect(await gitBranchTool.execute({ action: 'delete', name: 'feat/rebase' }, ctx(r.work))).toBe(
+      '✓ deleted feat/rebase locally (merged as !62)'
+    );
+    expect(await gitBranchTool.execute({ action: 'delete', name: 'feat/merge' }, ctx(r.work))).toBe(
+      '✓ deleted feat/merge locally (merged)'
+    );
+    expect(await gitBranchTool.execute({ action: 'delete', name: 'feat/mismatch' }, ctx(r.work))).toBe(
+      `✗ git_branch delete: feat/mismatch is not merged and no merged PR/MR has its head ${r.open.slice(0, 7)} — nothing deleted`
+    );
+    expect(calls.every((c) => c.url.startsWith(`${GL_SH}/`) && c.auth === 'glp-scale-token')).toBe(true);
+  });
+
+  it('remote:true deletes a matched merged MR and refuses a mismatched head sha', async () => {
+    const r = repo('git@gitlab.scale.sc:session-v2/team/sw6.git');
+    secrets('GITLAB_HOST_SCALE=gitlab.scale.sc\nGITLAB_TOKEN_SCALE=glp-scale-token\n');
+    const calls = stubFetch((method, url) => {
+      if (method === 'GET' && url === GL_SH_API) return { json: { default_branch: 'main' } };
+      if (method === 'GET' && url.startsWith(`${GL_SH_API}/repository/branches?`)) {
+        return {
+          json: [
+            { name: 'main', commit: { id: r.main }, protected: true, default: true },
+            { name: 'feat/squashed', commit: { id: r.squashed }, protected: false },
+            { name: 'feat/open', commit: { id: r.open }, protected: false },
+          ],
+        };
+      }
+      if (method === 'GET' && url.startsWith(`${GL_SH_API}/merge_requests?state=merged`)) {
+        return {
+          json: [
+            { iid: 71, state: 'merged', source_branch: 'feat/squashed', sha: r.squashed, source_project_id: 7, target_project_id: 7 },
+            { iid: 72, state: 'merged', source_branch: 'feat/open', sha: 'f'.repeat(40), source_project_id: 7, target_project_id: 7 },
+          ],
+        };
+      }
+      if (method === 'GET' && url.startsWith(`${GL_SH_API}/merge_requests?state=opened`)) return { json: [] };
+      if (method === 'DELETE' && url.startsWith(`${GL_SH_API}/repository/branches/`)) return { status: 204 };
+      return undefined;
+    });
+    expect(await gitBranchTool.execute({ action: 'delete', name: 'feat/squashed', remote: true, remote_name: 'local' }, ctx(r.work))).toBe(
+      '✓ deleted feat/squashed locally (merged as !71) and on gitlab (merged as !71)'
+    );
+    sh(r.work, 'branch', '-D', 'feat/open');
+    expect(await gitBranchTool.execute({ action: 'delete', name: 'feat/open', remote: true, remote_name: 'local' }, ctx(r.work))).toBe(
+      `✗ git_branch delete: feat/open on gitlab is not merged (no merged PR/MR with head ${r.open.slice(0, 7)}, not in main)`
+    );
+    expect(calls.filter((c) => c.method === 'DELETE').map((c) => c.url)).toEqual([
+      `${GL_SH_API}/repository/branches/feat%2Fsquashed`,
+    ]);
+  });
+});
+
 describe('git_branch remote delete fails closed', () => {
   it('refreshes the default branch before the containment check (a rewound default never vouches)', async () => {
     const r = repo(`${FJ}/acme/widgets.git`);
@@ -399,7 +607,7 @@ describe('git_branch remote delete fails closed', () => {
 });
 
 describe('selectCleanup', () => {
-  it('never selects the default or a protected branch; needs an exact head match or containment', () => {
+  it('never selects the default or a protected branch; needs an exact head sha match or containment', () => {
     const sel = selectCleanup(
       [
         { name: 'main', sha: 'm', protected: false },
@@ -410,9 +618,9 @@ describe('selectCleanup', () => {
       ],
       'main',
       new Map([
-        ['merged', [{ number: 1, sha: 'b' }]],
-        ['moved-on', [{ number: 2, sha: 'old' }]],
-        ['p', [{ number: 3, sha: 'a' }]],
+        ['b', [{ number: 1, sha: 'b' }]],
+        ['old', [{ number: 2, sha: 'old' }]],
+        ['a', [{ number: 3, sha: 'a' }]],
       ]),
       (sha) => sha === 'd' || sha === 'm',
       (n) => `#${n}`
@@ -436,7 +644,7 @@ describe('selectCleanup', () => {
       { name: 'review', sha: 'd', protected: false },
       { name: 'other', sha: 'e', protected: false },
     ];
-    const heads = new Map([['merged', [{ number: 1, sha: 'b' }]]]);
+    const heads = new Map([['b', [{ number: 1, sha: 'b' }]]]);
     const open = new Set(['review']);
     expect(needsAncestryCheck(branches, 'main', heads, open).map((b) => b.name)).toEqual(['other']);
     const sel = selectCleanup(branches, 'main', heads, () => true, (n) => `#${n}`, open);

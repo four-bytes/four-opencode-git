@@ -116,7 +116,13 @@ function fakeForgejo(bare: string, root: string) {
         sh(server, 'merge', '-q', '--squash', `origin/${pr.head.ref}`);
         sh(server, 'commit', '-q', '-m', `${body.MergeTitleField} (#${pr.number})`);
         sh(server, 'push', '-q', 'origin', 'main');
-        if (body.delete_branch_after_merge) sh(server, 'push', '-q', 'origin', `:${pr.head.ref}`);
+        if (body.delete_branch_after_merge) {
+          sh(server, 'push', '-q', 'origin', `:${pr.head.ref}`);
+          // Real Forgejo rewrites head.ref to refs/pull/<n>/head once the source branch is
+          // deleted, while head.sha stays the merged head commit (#139). Cleanup must find
+          // the merged PR by that sha, never by the old branch name.
+          pr.head.ref = `refs/pull/${pr.number}/head`;
+        }
         Object.assign(pr, { state: 'closed', merged: true, merge_commit_sha: sh(server, 'rev-parse', 'HEAD') });
         return { status: 200 };
       }

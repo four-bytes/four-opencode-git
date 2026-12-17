@@ -1,5 +1,20 @@
 # HISTORY — four-opencode-git
 
+## 0.20.1 — Post-merge cleanup finds squash-merged PRs on all forges (#139)
+- `git_post_merge_cleanup`, `git_branch delete` and `forge_branch_cleanup` now look up
+  merged PRs/MRs by the exact head commit sha instead of the source branch name, so
+  squash/rebase-merged branches are still deleted. Forgejo rewrites `head.ref` to
+  `refs/pull/<n>/head` after deleting the branch, GitLab keeps MRs after the source
+  branch is gone, and GitHub can return a rewritten `headRefName`. A branch whose head
+  sha does not match a merged PR/MR is never deleted.
+- Forgejo same-repository detection accepts matching `head.repo.full_name` or
+  `repo_id`; GitLab only considers `state=merged` MRs and falls back to
+  `diff_refs.head_sha` when `sha` is missing. Open-PR head tracking also records
+  `head.label`.
+- Tests cover squash, merge-commit, fast-forward/rebase, a remote branch already deleted,
+  self-hosted GitLab, sha mismatch, and the end-to-end cycle with a fake Forgejo that
+  rewrites `head.ref` after a merge with `delete_branch_after_merge`.
+
 ## 0.20.0 — GitLab token per repo (#142)
 - `getGitLabConfig` reads a per-repo project access token from
   `<repo-root>/.local/opencode/gitlab-<label>.token` (lowercase `<NAME>` of the matching
