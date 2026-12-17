@@ -118,6 +118,33 @@ describe('mcp failure semantics (#114)', () => {
     }
   });
 
+  test('a leading [backend] prefix does not hide a provider failure', async () => {
+    const conn = await connect(echoTool());
+    try {
+      for (const text of [
+        '[gitlab] ✗ Issue not created — unknown label(s): nope',
+        '[gitlab] Error creating issue: 422 Unprocessable Entity',
+        '[github] Error creating issue: 422 Unprocessable Entity',
+        '[forgejo] ✗ Issue not created — unknown label(s): nope',
+      ]) {
+        const result = await conn.client.callTool({ name: 'git_status', arguments: { text } });
+        expect({ text, isError: result.isError }).toEqual({ text, isError: true });
+        expect(await conn.text(result)).toBe(text);
+      }
+
+      for (const text of [
+        '[gitlab] ✓ Created #56 [bug] [FEAT] x',
+        '[github] PR #7 is already merged. Nothing to close.',
+        '[forgejo] ✓ Issue #7 updated (milestone: v1.0)',
+      ]) {
+        const result = await conn.client.callTool({ name: 'git_status', arguments: { text } });
+        expect({ text, isError: result.isError }).toEqual({ text, isError: undefined });
+      }
+    } finally {
+      await conn.close();
+    }
+  });
+
   /**
    * The loop above proves that *the handler* matches the list. This test takes
    * the other direction: the strings are copied verbatim from the return

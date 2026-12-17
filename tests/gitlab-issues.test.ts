@@ -229,7 +229,7 @@ describe('forge_issue_create on GitLab', () => {
   it('validates labels, then POSTs title/description/labels with the host token', async () => {
     const { ctx } = setup();
     const calls = stubFetch((url, method) => {
-      if (method === 'GET' && url === `${API}/labels?per_page=100`) {
+      if (method === 'GET' && url === `${API}/labels?per_page=100&page=1`) {
         return [{ name: 'bug' }, { name: 'feature' }];
       }
       if (method === 'POST' && url === `${API}/issues`) {
@@ -251,7 +251,7 @@ describe('forge_issue_create on GitLab', () => {
       `[gitlab] ✓ Created #56 [bug, feature] [FEAT] x\n  ${HOST}/session-v2/sw6/-/issues/56`
     );
     expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
-      `GET ${API}/labels?per_page=100`,
+      `GET ${API}/labels?per_page=100&page=1`,
       `POST ${API}/issues`,
     ]);
     expect(calls[1]!.body).toEqual({
@@ -265,7 +265,7 @@ describe('forge_issue_create on GitLab', () => {
   it('creates nothing when a label is unknown', async () => {
     const { ctx } = setup();
     const calls = stubFetch((url, method) =>
-      method === 'GET' && url === `${API}/labels?per_page=100` ? [{ name: 'bug' }] : {}
+      method === 'GET' && url === `${API}/labels?per_page=100&page=1` ? [{ name: 'bug' }] : {}
     );
 
     const out = await forgeIssueCreateTool.execute(
@@ -432,7 +432,7 @@ describe('issue_list on self-hosted GitLab', () => {
   it('lists issues through the encoded project path and the host token', async () => {
     const { ctx } = setup();
     const calls = stubFetch((url) => {
-      if (url === `${API}/issues?state=opened&per_page=20`) {
+      if (url === `${API}/issues?state=opened&per_page=20&page=1`) {
         return [
           {
             iid: 56,
@@ -456,7 +456,7 @@ describe('issue_list on self-hosted GitLab', () => {
   it('URL-encodes a nested group path from the origin remote', async () => {
     const { ctx } = setup(NESTED_REMOTE);
     const calls = stubFetch((url) => {
-      if (url === `${NESTED_API}/issues?state=opened&per_page=20`) {
+      if (url === `${NESTED_API}/issues?state=opened&per_page=20&page=1`) {
         return [{ iid: 9, title: 'Nested', state: 'opened', labels: [] }];
       }
       return [];
@@ -464,7 +464,38 @@ describe('issue_list on self-hosted GitLab', () => {
 
     const out = await issueListTool.execute({}, ctx);
     expect(out).toBe('#9 Nested');
-    expect(calls[0]!.url).toBe(`${NESTED_API}/issues?state=opened&per_page=20`);
+    expect(calls[0]!.url).toBe(`${NESTED_API}/issues?state=opened&per_page=20&page=1`);
+  });
+
+  it('caps per_page at 100 and pages up to the requested limit', async () => {
+    const { ctx } = setup();
+    const page1 = Array.from({ length: 100 }, (_, i) => ({
+      iid: i + 1,
+      title: `Issue ${i + 1}`,
+      state: 'opened',
+      labels: [],
+    }));
+    const page2 = Array.from({ length: 100 }, (_, i) => ({
+      iid: i + 101,
+      title: `Issue ${i + 101}`,
+      state: 'opened',
+      labels: [],
+    }));
+    const calls = stubFetch((url) => {
+      if (url === `${API}/issues?state=opened&per_page=100&page=1`) return page1;
+      if (url === `${API}/issues?state=opened&per_page=100&page=2`) return page2;
+      return [];
+    });
+
+    const out = await issueListTool.execute({ limit: 150 }, ctx);
+
+    expect(out.split('\n')).toHaveLength(150);
+    expect(out).toStartWith('#1 Issue 1');
+    expect(out).toEndWith('#150 Issue 150');
+    expect(calls.map((c) => c.url)).toEqual([
+      `${API}/issues?state=opened&per_page=100&page=1`,
+      `${API}/issues?state=opened&per_page=100&page=2`,
+    ]);
   });
 });
 
@@ -476,7 +507,7 @@ describe('forge_label_* on GitLab', () => {
   it('lists labels with decoded project name and normalized colors', async () => {
     const { ctx } = setup();
     const calls = stubFetch((url) =>
-      url === `${API}/labels?per_page=100`
+      url === `${API}/labels?per_page=100&page=1`
         ? [
             { name: 'bug', color: '#ff0000', description: 'Something broken' },
             { name: 'feature', color: '#00ff00' },
@@ -516,7 +547,7 @@ describe('forge_label_* on GitLab', () => {
   it('applies validated labels to an issue', async () => {
     const { ctx } = setup();
     const calls = stubFetch((url, method) => {
-      if (method === 'GET' && url === `${API}/labels?per_page=100`) return [{ name: 'bug' }];
+      if (method === 'GET' && url === `${API}/labels?per_page=100&page=1`) return [{ name: 'bug' }];
       if (method === 'PUT' && url === `${API}/issues/56`) return { iid: 56 };
       return {};
     });
@@ -525,7 +556,7 @@ describe('forge_label_* on GitLab', () => {
 
     expect(out).toBe('✓ Applied labels [bug] to #56');
     expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
-      `GET ${API}/labels?per_page=100`,
+      `GET ${API}/labels?per_page=100&page=1`,
       `PUT ${API}/issues/56`,
     ]);
     expect(calls[1]!.body).toEqual({ add_labels: 'bug' });
@@ -534,7 +565,7 @@ describe('forge_label_* on GitLab', () => {
   it('removes validated labels from an issue', async () => {
     const { ctx } = setup();
     const calls = stubFetch((url, method) => {
-      if (method === 'GET' && url === `${API}/labels?per_page=100`) return [{ name: 'bug' }];
+      if (method === 'GET' && url === `${API}/labels?per_page=100&page=1`) return [{ name: 'bug' }];
       if (method === 'PUT' && url === `${API}/issues/56`) return { iid: 56 };
       return {};
     });
@@ -549,7 +580,7 @@ describe('forge_label_* on GitLab', () => {
   it('aborts an unknown label before the PUT', async () => {
     const { ctx } = setup();
     const calls = stubFetch((url, method) =>
-      method === 'GET' && url === `${API}/labels?per_page=100` ? [{ name: 'bug' }] : {}
+      method === 'GET' && url === `${API}/labels?per_page=100&page=1` ? [{ name: 'bug' }] : {}
     );
 
     const out = await forgeLabelApplyTool.execute({ issue: 56, labels: 'nope' }, ctx);
@@ -561,12 +592,37 @@ describe('forge_label_* on GitLab', () => {
   it('URL-encodes a nested repo override and decodes it for display', async () => {
     const { ctx } = setup();
     const calls = stubFetch((url) =>
-      url === `${NESTED_API}/labels?per_page=100` ? [{ name: 'bug', color: '#ff0000' }] : []
+      url === `${NESTED_API}/labels?per_page=100&page=1` ? [{ name: 'bug', color: '#ff0000' }] : []
     );
 
     const out = await forgeLabelListTool.execute({ repo: 'session-v2/team/sw6' }, ctx);
 
     expect(out).toStartWith('LABELS — session-v2/team/sw6 [gitlab]');
-    expect(calls[0]!.url).toBe(`${NESTED_API}/labels?per_page=100`);
+    expect(calls[0]!.url).toBe(`${NESTED_API}/labels?per_page=100&page=1`);
+  });
+
+  it('pages labels past the first 100', async () => {
+    const { ctx } = setup();
+    const firstPage = Array.from({ length: 100 }, (_, i) => ({
+      name: `label-${i}`,
+      color: '#ff0000',
+    }));
+    const calls = stubFetch((url) => {
+      if (url === `${API}/labels?per_page=100&page=1`) return firstPage;
+      if (url === `${API}/labels?per_page=100&page=2`) {
+        return [{ name: 'label-100', color: '#00ff00' }];
+      }
+      return [];
+    });
+
+    const out = await forgeLabelListTool.execute({}, ctx);
+
+    expect(out).toContain('LABELS — session-v2/sw6 [gitlab]');
+    expect(out).toContain('label-0  #ff0000');
+    expect(out).toContain('label-100  #00ff00');
+    expect(calls.map((c) => c.url)).toEqual([
+      `${API}/labels?per_page=100&page=1`,
+      `${API}/labels?per_page=100&page=2`,
+    ]);
   });
 });
