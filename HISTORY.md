@@ -48,21 +48,6 @@
   `tests/gitlab-project-token.test.ts` cover two repos on one host against a fake GitLab,
   mode-644 refusal and that no token appears in output.
 
-
-## 0.20.0 — GitLab token per repo (#142)
-- `getGitLabConfig` reads a per-repo project access token from
-  `<repo-root>/.local/opencode/gitlab-<label>.token` (lowercase `<NAME>` of the matching
-  `GITLAB_HOST_<NAME>` entry, e.g. `GITLAB_HOST_SCALE` → `gitlab-scale.token`; the unlabelled
-  entry and bare gitlab.com token use `gitlab.token`). It takes precedence over the host
-  entry's token from env or `~/.config/four-git/secrets.env`, so two repos on one host can
-  use different tokens.
-- The file only supplies the token: the API base always comes from the host entry (never
-  the file), and the token is sent only to the origin remote's host.
-- A token file with group or world permissions is refused with a message naming the file,
-  never the token; empty or whitespace-containing files are refused too.
-- README documents naming, precedence and troubleshooting. Tests in
-  `tests/gitlab-project-token.test.ts` cover two repos on one host against a fake GitLab,
-  mode-644 refusal and that no token appears in output.
 ## 0.19.0 — GitLab issue and label backend (#141)
 - `forge_issue_create`, `forge_issue_get`, `forge_issue_comment_create`, `forge_issue_comment_list`,
   `issue_list` and the `forge_label_*` tools now work on GitLab, including self-hosted hosts
