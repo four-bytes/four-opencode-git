@@ -5,19 +5,24 @@ import { tool } from '@opencode-ai/plugin';
 import { resolveForgeContext, type Backend } from '../lib/forge-resolver';
 import { mergeGhPr } from './gh-pr-merge';
 import { mergeForgejoPr } from './forgejo-pr-merge';
+import { mergeGitlabMr } from './gitlab-mr-merge';
 import { logDebugEvent } from '../lib/debug-logger';
 
 const METHODS = ['squash', 'merge', 'rebase', 'rebase-merge', 'fast-forward-only'] as const;
 
 export const forgePrMergeTool = tool({
   description:
-    'Merge a PR on the current repo regardless of forge (default: squash + delete branch). Detects GitHub/Forgejo from the origin remote (override with `backend`); GitLab is not supported yet. Refuses when the PR is not open, conflicting, blocked, or has an open human review thread. GitHub supports only squash, merge or rebase.',
+    'Merge a PR on the current repo regardless of forge (default: squash + delete branch). Detects GitHub/Forgejo/GitLab from the origin remote (override with `backend`). Refuses when the PR is not open, conflicting, blocked, or has an open human review thread. GitHub supports squash, merge or rebase; GitLab supports merge (project merge method decides), squash (only when the project allows it) and fast-forward-only, with project settings mapped to clear errors; `rebase: true` runs PUT …/rebase for GitLab when fast-forward/semi-linear needs it.',
   args: {
     pr: tool.schema.number().describe('PR number to merge'),
     method: tool.schema.enum(METHODS).describe('Merge style (default: squash)').optional(),
     title: tool.schema.string().optional().describe('Merge commit subject (default: PR title)'),
     message: tool.schema.string().optional().describe('Merge commit body (default: PR body, keeps "Closes #N")'),
     delete_branch: tool.schema.boolean().optional().describe('Delete the head branch after merging (default: true)'),
+    rebase: tool.schema
+      .boolean()
+      .optional()
+      .describe('GitLab only: rebase the MR branch on the target (PUT …/rebase) when fast-forward/semi-linear needs it (default: false)'),
     repo: tool.schema.string().optional().describe('Repo in owner/repo format (overrides detection target)'),
     backend: tool.schema.enum(['github', 'gitlab', 'forgejo']).describe('Force a backend').optional(),
   },
@@ -40,7 +45,22 @@ export const forgePrMergeTool = tool({
 
       logDebugEvent('forge_pr_merge.target', { backend, repo: target });
 
-      if (backend === 'gitlab') return 'GitLab merge-request merge is not supported yet.';
+      if (backend === 'gitlab') {
+        if (method === 'rebase' || method === 'rebase-merge') {
+          return `Merge method "${method}" is not supported by GitLab — use merge, squash, or fast-forward-only.`;
+        }
+        const output = await mergeGitlabMr(
+          target!,
+          pr,
+          method ?? 'squash',
+          title,
+          message,
+          deleteBranch,
+          cwd,
+          args.rebase === true
+        );
+        return `[${backend}] ${output}`;
+      }
 
       if (backend === 'github') {
         if (method === 'rebase-merge' || method === 'fast-forward-only') {

@@ -29,12 +29,12 @@ describe('forge_pr_merge', () => {
     expect(output).toContain('not supported by GitHub');
   });
 
-  it('reports GitLab merge as not supported', async () => {
+  it('rejects rebase-merge for GitLab with a clear message', async () => {
     const output = await forgePrMergeTool.execute(
-      { pr: 1, backend: 'gitlab', repo: 'g/p' },
+      { pr: 1, method: 'rebase-merge', backend: 'gitlab', repo: 'g/p' },
       ctx as any
     );
-    expect(output).toContain('not supported');
+    expect(output).toContain('not supported by GitLab');
   });
 });
 

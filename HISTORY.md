@@ -1,5 +1,20 @@
 # HISTORY — four-opencode-git
 
+## 0.23.0 — forge_pr_merge for GitLab merge requests (#150)
+- `forge_pr_merge` now supports GitLab: `PUT projects/<enc>/merge_requests/<iid>/merge`
+  with `merge` (the project's merge method decides), `squash` (`squash: true`, refused with
+  a clear error when the project squash option is "Do not allow") and `fast-forward-only`
+  (needs the project merge method "Fast-forward merge").
+- `delete_branch` maps to `should_remove_source_branch`; the head `sha` is sent with the
+  merge call. The same refusals as GitHub/Forgejo: MR not open, conflicts, open human
+  threads (bots never block). Project settings map to clear errors: squash not allowed,
+  fast-forward needs a rebase, threads must be resolved, pipelines must succeed.
+- Optional `rebase: true` calls `PUT …/rebase` first when fast-forward/semi-linear needs it
+  (only when asked explicitly), then re-reads the MR and merges.
+- Token and host come from the existing GitLab config (`.local/<client>/`, #148) via
+  `gitlabApi`. Tests in `tests/gitlab-mr-merge.test.ts` cover merge, squash refused by the
+  project, fast-forward with rebase needed, explicit rebase and unresolved threads.
+
 ## 0.22.0 — Per-client token directory (#148)
 - The per-repo GitLab token directory is now chosen by client profile: `--client claude|opencode`
   on the MCP CLI and `FOUR_GIT_CLIENT` in the environment (precedence: explicit flag > env >
