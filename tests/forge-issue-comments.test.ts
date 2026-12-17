@@ -57,22 +57,24 @@ describe('formatGhIssueComments', () => {
 });
 
 describe('forge_issue_comment_list', () => {
-  it('reports GitLab issue comments as not supported yet', async () => {
+  it('reports missing GitLab config rather than an unsupported backend', async () => {
     const output = await forgeIssueCommentListTool.execute(
       { issue: 1, backend: 'gitlab', repo: 'g/p' },
       ctx as any
     );
-    expect(output).toContain('not supported');
+    expect(output).toContain('GitLab not configured');
+    expect(output).not.toContain('not supported');
   });
 });
 
 describe('forge_issue_comment_create', () => {
-  it('reports GitLab issue comments as not supported yet', async () => {
+  it('reports missing GitLab config rather than an unsupported backend', async () => {
     const output = await forgeIssueCommentCreateTool.execute(
       { issue: 1, body: 'x', backend: 'gitlab', repo: 'g/p' },
       ctx as any
     );
-    expect(output).toContain('not supported');
+    expect(output).toContain('GitLab not configured');
+    expect(output).not.toContain('not supported');
   });
 
   it('rejects an empty body', async () => {

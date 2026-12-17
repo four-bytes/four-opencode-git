@@ -147,17 +147,30 @@ async function fetchGitLabIssues(
   if (!projectId) return 'Could not determine GitLab project ID.';
 
   const apiState = query.state === 'open' ? 'opened' : query.state;
-  const params = new URLSearchParams();
-  params.set('state', apiState);
-  params.set('per_page', String(query.limit));
-  if (query.label) params.set('labels', query.label);
-  if (query.assignee) params.set('assignee_username', query.assignee);
-  if (query.search) params.set('search', query.search);
+  const perPage = Math.min(100, Math.max(1, Math.floor(query.limit)));
+  const raw: unknown[] = [];
+  for (let page = 1; raw.length < query.limit; page++) {
+    const params = new URLSearchParams();
+    params.set('state', apiState);
+    params.set('per_page', String(perPage));
+    params.set('page', String(page));
+    if (query.label) params.set('labels', query.label);
+    if (query.assignee) params.set('assignee_username', query.assignee);
+    if (query.search) params.set('search', query.search);
 
-  const result = await gitlabApi(`projects/${projectId}/issues?${params.toString()}`, cfg.config);
-  if (!result.ok) return `Failed to list issues: ${result.error}`;
+    const result = await gitlabApi(
+      `projects/${projectId}/issues?${params.toString()}`,
+      cfg.config
+    );
+    if (!result.ok) return `Failed to list issues: ${result.error}`;
+    if (!Array.isArray(result.data)) {
+      return 'Failed to list issues: GitLab returned no issue list';
+    }
+    raw.push(...result.data);
+    if (result.data.length < perPage) break;
+  }
 
-  return normalizeIssues('gitlab', result.data);
+  return normalizeIssues('gitlab', raw.slice(0, query.limit));
 }
 
 async function fetchForgejoIssues(

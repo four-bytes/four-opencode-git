@@ -118,6 +118,33 @@ describe('mcp failure semantics (#114)', () => {
     }
   });
 
+  test('a leading [backend] prefix does not hide a provider failure', async () => {
+    const conn = await connect(echoTool());
+    try {
+      for (const text of [
+        '[gitlab] ✗ Issue not created — unknown label(s): nope',
+        '[gitlab] Error creating issue: 422 Unprocessable Entity',
+        '[github] Error creating issue: 422 Unprocessable Entity',
+        '[forgejo] ✗ Issue not created — unknown label(s): nope',
+      ]) {
+        const result = await conn.client.callTool({ name: 'git_status', arguments: { text } });
+        expect({ text, isError: result.isError }).toEqual({ text, isError: true });
+        expect(await conn.text(result)).toBe(text);
+      }
+
+      for (const text of [
+        '[gitlab] ✓ Created #56 [bug] [FEAT] x',
+        '[github] PR #7 is already merged. Nothing to close.',
+        '[forgejo] ✓ Issue #7 updated (milestone: v1.0)',
+      ]) {
+        const result = await conn.client.callTool({ name: 'git_status', arguments: { text } });
+        expect({ text, isError: result.isError }).toEqual({ text, isError: undefined });
+      }
+    } finally {
+      await conn.close();
+    }
+  });
+
   /**
    * The loop above proves that *the handler* matches the list. This test takes
    * the other direction: the strings are copied verbatim from the return
@@ -171,10 +198,10 @@ describe('mcp failure semantics (#114)', () => {
         text: 'No GitLab token for gitlab.example.invalid (set GITLAB_TOKEN_EXAMPLE)',
         isError: true,
       },
-      // src/tools/forge-issue-create.ts:43 — provider surface, starts with `GitLab `
+      // src/tools/forge-issue-close.ts:42 — provider surface, starts with `GitLab `
       {
         where: 'GitLab unsupported operation',
-        text: 'GitLab issue creation is not supported yet. Use the GitLab UI or `glab` CLI.',
+        text: 'GitLab issue close is not supported yet.',
         isError: true,
       },
       // Counter-examples: the call delivered what was asked, so it stays a

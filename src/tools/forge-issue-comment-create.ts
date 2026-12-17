@@ -5,6 +5,7 @@ import { tool } from '@opencode-ai/plugin';
 import { resolveForgeContext, type Backend } from '../lib/forge-resolver';
 import { runGh } from '../lib/gh-utils';
 import { createForgejoIssueComment } from './forgejo-issue-comment';
+import { createGitlabIssueComment } from '../lib/gitlab-issues';
 import { logDebugEvent } from '../lib/debug-logger';
 
 /** Post a comment on a GitHub issue (repo already resolved). */
@@ -21,7 +22,7 @@ async function createGhIssueComment(repo: string, issueNum: number, body: string
 
 export const forgeIssueCommentCreateTool = tool({
   description:
-    'Post a comment on an issue (or PR) of the current repo regardless of forge. Detects GitHub/Forgejo from the origin remote (override with `backend`). The body is a tool argument sent as JSON — backticks and $() arrive verbatim, no shell involved.',
+    'Post a comment on an issue (or PR) of the current repo regardless of forge. Detects GitHub/Forgejo/GitLab from the origin remote (override with `backend`). The body is a tool argument sent as JSON — backticks and $() arrive verbatim, no shell involved.',
   args: {
     issue: tool.schema.number().describe('Issue or PR number'),
     body: tool.schema.string().describe('Comment text (markdown)'),
@@ -43,10 +44,9 @@ export const forgeIssueCommentCreateTool = tool({
       if (!resolved.ok) return resolved.message;
       const { backend, repo: target } = resolved.ctx;
 
-      if (backend === 'gitlab') return 'GitLab issue comments are not supported yet.';
-      return backend === 'forgejo'
-        ? createForgejoIssueComment(target!, issueNum, body, cwd)
-        : createGhIssueComment(target!, issueNum, body, cwd);
+      if (backend === 'forgejo') return createForgejoIssueComment(target!, issueNum, body, cwd);
+      if (backend === 'gitlab') return createGitlabIssueComment(target!, issueNum, body, cwd);
+      return createGhIssueComment(target!, issueNum, body, cwd);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       logDebugEvent('forge_issue_comment_create.error', { error: msg });

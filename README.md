@@ -184,8 +184,9 @@ entries (`limit`) and the pagination caps, which are marked when they cut; never
 - `forge_issue_close` — close an issue with an optional comment; GitHub reports zombie issues
   (merged PR, issue still open), Forgejo reports whether a merged PR references the issue.
   GitLab → `not supported yet`
-- `forge_issue_create` — create an issue; validates labels/assignees (and `milestone`, a title or
-  id, GitHub/Forgejo) first, any unknown value aborts before anything is created
+- `forge_issue_create` — create an issue on GitHub/Forgejo/GitLab; validates labels first (any
+  unknown label aborts before anything is created); assignees are GitHub-only and `milestone`
+  (title or id) is GitHub/Forgejo-only
 - `forge_issue_edit` — replace the title, body and/or milestone of an issue (at least one is
   required; `milestone` is a title, an id or `none` to clear, GitHub/Forgejo only); labels and
   assignees stay. GitHub `gh api PATCH`, Forgejo `PATCH /issues/{n}`, GitLab `PUT /issues/{iid}`
@@ -224,8 +225,8 @@ entries (`limit`) and the pagination caps, which are marked when they cut; never
   supported yet
 - `forge_label_list` — labels normalized to `name  #color  description`
 - `forge_label_create` — create a label (`color` is six hex digits without `#`)
-- `forge_label_apply` — add labels to an issue/PR; label names are validated first
-- `forge_label_remove` — remove labels from an issue/PR; label names are validated first
+- `forge_label_apply` — add labels to an issue/PR (GitLab: issues only); label names are validated first
+- `forge_label_remove` — remove labels from an issue/PR (GitLab: issues only); label names are validated first
 - `forge_reaction_add` — add a reaction (`+1|-1|laugh|confused|heart|hooray|rocket|eyes`)
 - `forge_reaction_list` — reactions as counts, in first-occurrence order
 - `forge_workflow_dispatch` — **starts** a `workflow_dispatch` run (outward-facing: the workflow may
@@ -509,9 +510,12 @@ on every call — no opencode restart needed after editing it.
 Warnings that do not fail a call — a group/world-readable secrets file, a
 `GITLAB_TOKEN_<NAME>` without its `GITLAB_HOST_<NAME>`, an unparseable host value — appear
 once in the opencode log (service `four-opencode-git`).
-
-The project (`group/project`) is derived from `git remote get-url origin`; `ctx.directory`
-is used as the working directory, never `process.cwd()`.
+The project (`group/project` or a nested `group/subgroup/project`) is derived from
+`git remote get-url origin`; nested paths are URL-encoded for the API
+(`group%2Fsubgroup%2Fproject`). `ctx.directory` is used as the working directory, never
+`process.cwd()`. The GitLab issue and label tools (`forge_issue_create`, `forge_issue_get`,
+`forge_issue_comment_create`/`_list`, `issue_list`, `forge_label_*`) use the same host/token
+lookup; labels are validated before create/apply/remove and apply to issues only.
 
 ## License
 

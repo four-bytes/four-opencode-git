@@ -160,7 +160,10 @@ export const FAILURE_PREFIXES = [
 
 /** True when a tool's returned text reports a failure (see {@link FAILURE_PREFIXES}). */
 export function isFailureText(text: string): boolean {
-  const head = text.trimStart();
+  // `forge_issue_create` prefixes provider output with `[backend] ` (for
+  // example `[gitlab] ✗ Issue not created — …`); strip it before matching so
+  // provider failures stay errors.
+  const head = text.trimStart().replace(/^\[(?:github|gitlab|forgejo)\] /, '');
   return FAILURE_PREFIXES.some((prefix) => head.startsWith(prefix));
 }
 

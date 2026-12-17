@@ -101,14 +101,26 @@ export async function listForgejoLabels(
   return { ok: true, labels: Array.isArray(data) ? data.map(normalizeLabel) : [] };
 }
 
+const GITLAB_LABEL_PAGES = 10;
+
 export async function listGitlabLabels(
   projectId: string,
   config: GitLabConfig
 ): Promise<LabelListResult> {
-  const result = await gitlabApi(`projects/${projectId}/labels?per_page=100`, config);
-  if (!result.ok) return { ok: false, labels: [], error: result.error };
-  const data = result.data;
-  return { ok: true, labels: Array.isArray(data) ? data.map(normalizeLabel) : [] };
+  const raw: unknown[] = [];
+  for (let page = 1; page <= GITLAB_LABEL_PAGES; page++) {
+    const result = await gitlabApi(
+      `projects/${projectId}/labels?per_page=100&page=${page}`,
+      config
+    );
+    if (!result.ok) return { ok: false, labels: [], error: result.error };
+    if (!Array.isArray(result.data)) {
+      return { ok: false, labels: [], error: 'GitLab returned no label list' };
+    }
+    raw.push(...result.data);
+    if (result.data.length < 100) break;
+  }
+  return { ok: true, labels: raw.map(normalizeLabel) };
 }
 
 // ────────────────────────────────────────────────────────────────

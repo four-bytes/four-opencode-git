@@ -5,13 +5,14 @@ import { tool } from '@opencode-ai/plugin';
 import { resolveForgeContext, type Backend } from '../lib/forge-resolver';
 import { createGhIssue } from './gh-issue-create';
 import { createForgejoIssue } from './forgejo-issue-create';
+import { createGitlabIssue } from '../lib/gitlab-issues';
 import { splitLabels } from '../lib/forgejo-utils';
 import { logDebugEvent } from '../lib/debug-logger';
 import { resolveMilestone } from '../lib/forge-milestones';
 
 export const forgeIssueCreateTool = tool({
   description:
-    'Create an issue on the current repo regardless of forge. Detects GitHub/Forgejo/GitLab from the origin remote (override with `backend`) and dispatches to the matching adapter. Validates labels/assignees (and `milestone`, a title or id, GitHub/Forgejo only) first — any unknown value aborts and nothing is created. Title/body are tool arguments (never shell). Returns a compact reference.',
+    'Create an issue on the current repo regardless of forge. Detects GitHub/Forgejo/GitLab from the origin remote (override with `backend`) and dispatches to the matching adapter. Validates labels (assignees and `milestone` are GitHub/Forgejo only) first — any unknown value aborts and nothing is created. Title/body are tool arguments (never shell). Returns a compact reference.',
   args: {
     title: tool.schema.string().describe('Issue title, e.g. "[FEAT] one-sentence change"'),
     body: tool.schema.string().optional().describe('Issue body (markdown)'),
@@ -43,7 +44,11 @@ export const forgeIssueCreateTool = tool({
       logDebugEvent('forge_issue_create.target', { backend, repo: target });
 
       if (backend === 'gitlab') {
-        return 'GitLab issue creation is not supported yet. Use the GitLab UI or `glab` CLI.';
+        if (milestoneArg !== undefined) {
+          return '[gitlab] ✗ Issue not created — milestone is not supported on GitLab yet.';
+        }
+        const res = await createGitlabIssue(target!, { title, body, labels }, cwd);
+        return `[gitlab] ${res.output}`;
       }
 
       let milestone: { id: number; title: string } | undefined;
