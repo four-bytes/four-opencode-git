@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2025-2026 Four Bytes
 
+import { readFileSync, statSync } from 'node:fs';
+import { join } from 'node:path';
 import { logDebugEvent } from './debug-logger';
 import { originUrl, parseConfiguredHost, remoteHostname } from './forge-hosts';
 import { warnOnce } from './plugin-log';
@@ -8,13 +10,13 @@ import { globalSecretsPath, isGroupOrWorldReadable, secretVars } from './secrets
 
 export interface GitLabConfig {
   token: string;
-  /** API base (scheme + host[:port][/subpath]) — always taken from the configured entry. */
+  /** API base (scheme + host[:port][/subpath]) — from the configured entry, never a token file. */
   host: string;
 }
 
 /**
  * Result of resolving GitLab config. `ok: false` carries a one-line message the
- * tool returns verbatim — it names host and variable, never a value.
+ * tool returns verbatim — it names host, variable or file, never a value.
  */
 export type GitLabConfigResult =
   | { ok: true; config: GitLabConfig }
@@ -49,9 +51,20 @@ export interface GitLabHostEntry {
 
 const HOST_KEY = /^GITLAB_HOST(?:_([A-Z0-9_]+))?$/;
 const TOKEN_KEY = /^GITLAB_TOKEN(?:_([A-Z0-9_]+))?$/;
+const PROJECT_TOKEN_DIR = join('.local', 'opencode');
 
 const hostVar = (label: string) => (label ? `GITLAB_HOST_${label}` : 'GITLAB_HOST');
 const tokenVar = (label: string) => (label ? `GITLAB_TOKEN_${label}` : 'GITLAB_TOKEN');
+
+/**
+ * Per-repo GitLab token file name: `gitlab-<label>.token` with the host entry's
+ * label lowercased (`GITLAB_HOST_SCALE` → `gitlab-scale.token`), or
+ * `gitlab.token` for the unlabelled `GITLAB_HOST`/bare-token entry.
+ * Exported for tests and documentation.
+ */
+export function gitlabProjectTokenFilename(label: string): string {
+  return label ? `gitlab-${label.toLowerCase()}.token` : 'gitlab.token';
+}
 
 /**
  * Collect configured hosts from `GITLAB_*` variables. Pure — exported for tests.
@@ -104,15 +117,19 @@ export function collectGitLabHosts(vars: Record<string, string | undefined>): {
   return { entries, warnings };
 }
 
+type GitLabHostMatch =
+  | { ok: true; entry: GitLabHostEntry }
+  | { ok: false; message: string };
+
 /**
- * Pick the token for a remote. Pure — exported for tests. The token is only ever
- * paired with the base of the entry whose hostname equals the remote's.
+ * Match the origin remote's hostname to exactly one configured host entry.
+ * Pure. The base URL always comes from that entry.
  */
-export function resolveGitLabConfig(
+function matchGitLabHost(
   remoteUrl: string | null,
   vars: Record<string, string | undefined>,
-  secretsPath = '~/.config/four-git/secrets.env'
-): GitLabConfigResult {
+  secretsPath: string
+): GitLabHostMatch {
   const hostname = remoteHostname(remoteUrl);
   if (!hostname) {
     return { ok: false, message: 'GitLab not configured (no origin remote with a host)' };
@@ -134,9 +151,24 @@ export function resolveGitLabConfig(
     };
   }
 
-  const entry = matches[0]!;
+  return { ok: true, entry: matches[0]! };
+}
+
+/**
+ * Pick the token for a remote. Pure — exported for tests. The token is only ever
+ * paired with the base of the entry whose hostname equals the remote's.
+ */
+export function resolveGitLabConfig(
+  remoteUrl: string | null,
+  vars: Record<string, string | undefined>,
+  secretsPath = '~/.config/four-git/secrets.env'
+): GitLabConfigResult {
+  const match = matchGitLabHost(remoteUrl, vars, secretsPath);
+  if (!match.ok) return match;
+
+  const entry = match.entry;
   if (!entry.token) {
-    return { ok: false, message: `No GitLab token for ${hostname} (set ${tokenVar(entry.label)})` };
+    return { ok: false, message: `No GitLab token for ${entry.hostname} (set ${tokenVar(entry.label)})` };
   }
   return { ok: true, config: { token: entry.token, host: entry.base } };
 }
@@ -158,10 +190,78 @@ export function isGitLabHost(
   return collectGitLabHosts(vars).entries.some((e) => e.hostname === hostname);
 }
 
+/** Git worktree root for `cwd`, falling back to `cwd` when git cannot answer. */
+function repoRoot(cwd: string): string {
+  try {
+    const result = Bun.spawnSync(['git', 'rev-parse', '--show-toplevel'], {
+      cwd,
+      stdout: 'pipe',
+      stderr: 'pipe',
+    });
+    if (result.exitCode === 0) {
+      const top = result.stdout.toString().trim();
+      if (top) return top;
+    }
+  } catch {
+    // Fall back to the directory itself.
+  }
+  return cwd;
+}
+
+type ProjectTokenRead =
+  | { kind: 'none' }
+  | { kind: 'ok'; token: string }
+  | { kind: 'error'; message: string };
+
+/**
+ * Read `<repo-root>/.local/opencode/gitlab-<label>.token`. Refuses group- or
+ * world-accessible files and names only the file path, never the token value.
+ */
+function readGitlabProjectToken(cwd: string, label: string): ProjectTokenRead {
+  const path = join(repoRoot(cwd), PROJECT_TOKEN_DIR, gitlabProjectTokenFilename(label));
+
+  let stats;
+  try {
+    stats = statSync(path);
+  } catch (err: any) {
+    if (err?.code === 'ENOENT') return { kind: 'none' };
+    return { kind: 'error', message: `Cannot read GitLab token file ${path}` };
+  }
+
+  if (!stats.isFile()) {
+    return { kind: 'error', message: `GitLab token file ${path} is not a regular file` };
+  }
+  if ((stats.mode & 0o077) !== 0) {
+    return {
+      kind: 'error',
+      message: `Refusing GitLab token file ${path}: group/world permissions — chmod 600 it`,
+    };
+  }
+
+  let raw: string;
+  try {
+    raw = readFileSync(path, 'utf-8');
+  } catch {
+    return { kind: 'error', message: `Cannot read GitLab token file ${path}` };
+  }
+
+  const token = raw.trim();
+  if (!token) {
+    return { kind: 'error', message: `GitLab token file ${path} is empty` };
+  }
+  if (/\s/.test(token)) {
+    return { kind: 'error', message: `GitLab token file ${path} must hold one token (no whitespace)` };
+  }
+
+  return { kind: 'ok', token };
+}
+
 /**
  * Resolve the GitLab config for the repo at `cwd`: origin hostname → the one
- * configured entry with that hostname → its token and base. Sources, lowest
- * priority first: `~/.config/four-git/secrets.env`, then the real environment.
+ * configured entry with that hostname → its base. Token precedence, highest
+ * first: the per-repo file `<repo-root>/.local/opencode/gitlab-<label>.token`,
+ * then an exported variable, then `~/.config/four-git/secrets.env`. The token
+ * file only supplies the token; the API base always comes from the host entry.
  */
 export function getGitLabConfig(
   cwd?: string,
@@ -177,9 +277,33 @@ export function getGitLabConfig(
     warnOnce(`gitlab.config:${warning}`, warning);
   }
 
-  const result = resolveGitLabConfig(cwd ? originUrl(cwd) : null, vars, path);
-  if (!result.ok) logDebugEvent('gitlab.config.missing', { reason: result.message });
-  return result;
+  const match = matchGitLabHost(cwd ? originUrl(cwd) : null, vars, path);
+  if (!match.ok) {
+    logDebugEvent('gitlab.config.missing', { reason: match.message });
+    return match;
+  }
+
+  const entry = match.entry;
+  if (cwd) {
+    const projectToken = readGitlabProjectToken(cwd, entry.label);
+    if (projectToken.kind === 'error') {
+      logDebugEvent('gitlab.config.missing', { reason: projectToken.message });
+      return { ok: false, message: projectToken.message };
+    }
+    if (projectToken.kind === 'ok') {
+      return { ok: true, config: { token: projectToken.token, host: entry.base } };
+    }
+  }
+
+  if (!entry.token) {
+    const result = {
+      ok: false as const,
+      message: `No GitLab token for ${entry.hostname} (set ${tokenVar(entry.label)})`,
+    };
+    logDebugEvent('gitlab.config.missing', { reason: result.message });
+    return result;
+  }
+  return { ok: true, config: { token: entry.token, host: entry.base } };
 }
 
 /**
