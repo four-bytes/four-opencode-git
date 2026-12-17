@@ -170,3 +170,83 @@ describe('per-repo GitLab token file', () => {
     expect(calls).toHaveLength(0);
   });
 });
+
+describe('per-repo GitLab token file without a host entry (#145)', () => {
+  it('uses gitlab.token with the origin host as API base', () => {
+    const xdg = secretsFile('');
+    const repo = repoWithOrigin(REMOTE_B);
+    writeTokenFile(repo, 'glpat-no-host-unlabelled', 0o600, 'gitlab.token');
+
+    expect(getGitLabConfig(repo, { XDG_CONFIG_HOME: xdg })).toEqual({
+      ok: true,
+      config: { token: 'glpat-no-host-unlabelled', host: HOST },
+    });
+  });
+
+  it('accepts a single labelled gitlab-<label>.token without a host entry', () => {
+    const xdg = secretsFile('');
+    const repo = repoWithOrigin(REMOTE_B);
+    writeTokenFile(repo, 'glpat-no-host-single', 0o600, 'gitlab-scale.token');
+
+    expect(getGitLabConfig(repo, { XDG_CONFIG_HOME: xdg })).toEqual({
+      ok: true,
+      config: { token: 'glpat-no-host-single', host: HOST },
+    });
+  });
+
+  it('refuses several labelled token files without a host entry and sends nothing', async () => {
+    const xdg = secretsFile('');
+    const repo = repoWithOrigin(REMOTE_B);
+    const tokenA = 'glpat-ambiguous-a';
+    const tokenB = 'glpat-ambiguous-b';
+    writeTokenFile(repo, tokenA, 0o600, 'gitlab-scale.token');
+    writeTokenFile(repo, tokenB, 0o600, 'gitlab-other.token');
+
+    const result = getGitLabConfig(repo, { XDG_CONFIG_HOME: xdg });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.message).toContain('multiple candidates');
+    expect(result.message).toContain('gitlab-scale.token');
+    expect(result.message).toContain('gitlab-other.token');
+    expect(result.message).not.toContain(tokenA);
+    expect(result.message).not.toContain(tokenB);
+
+    const calls = stubFetch();
+    const out = await getGitlabIssue('session-v2%2Fsession-mfa-gate', 56, repo);
+    expect(out).toContain('multiple candidates');
+    expect(calls).toHaveLength(0);
+  });
+
+  it('keeps the host entry base and #142 token precedence when a host entry exists', () => {
+    const xdg = secretsFile(
+      'GITLAB_HOST_SCALE=https://gitlab.scale.sc:8443/gitlab\nGITLAB_TOKEN_SCALE=from-secrets\n'
+    );
+    const repo = repoWithOrigin(REMOTE_B);
+
+    expect(getGitLabConfig(repo, { XDG_CONFIG_HOME: xdg })).toEqual({
+      ok: true,
+      config: { token: 'from-secrets', host: 'https://gitlab.scale.sc:8443/gitlab' },
+    });
+
+    expect(
+      getGitLabConfig(repo, {
+        XDG_CONFIG_HOME: xdg,
+        GITLAB_TOKEN_SCALE: 'from-env',
+      })
+    ).toEqual({
+      ok: true,
+      config: { token: 'from-env', host: 'https://gitlab.scale.sc:8443/gitlab' },
+    });
+
+    writeTokenFile(repo, 'glpat-from-file', 0o600, 'gitlab-scale.token');
+    expect(
+      getGitLabConfig(repo, {
+        XDG_CONFIG_HOME: xdg,
+        GITLAB_TOKEN_SCALE: 'from-env',
+      })
+    ).toEqual({
+      ok: true,
+      config: { token: 'glpat-from-file', host: 'https://gitlab.scale.sc:8443/gitlab' },
+    });
+  });
+});

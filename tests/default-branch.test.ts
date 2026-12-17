@@ -295,7 +295,6 @@ describe('the forge lookup stops everything when its deadline passes', () => {
           reject(new Error('aborted'));
         });
       })) as unknown as typeof fetch;
-    process.env.FOUR_GIT_AUTO_DETECT_SELF_HOSTED = '1';
     DEFAULT_BRANCH_TIMEOUTS.forgeMs = 200;
     try {
       const started = Date.now();
@@ -305,7 +304,7 @@ describe('the forge lookup stops everything when its deadline passes', () => {
       // The probe was cut at the deadline (well before its own 3 s), and no second probe started.
       expect(aborted).toEqual(['https://unknown-forge.example.test/api/v1/version']);
     } finally {
-      delete process.env.FOUR_GIT_AUTO_DETECT_SELF_HOSTED;
+      DEFAULT_BRANCH_TIMEOUTS.forgeMs = realForgeMs;
     }
   });
 });

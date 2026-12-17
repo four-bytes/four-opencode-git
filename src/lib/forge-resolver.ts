@@ -13,6 +13,7 @@ import {
   encodeGitlabProjectPath,
   getGitLabProjectId,
   gitlabVars,
+  hasGitlabProjectTokenFile,
   isGitLabHost,
 } from './gitlab-utils';
 
@@ -47,7 +48,10 @@ const SELF_HOSTED_CACHE = new Map<string, 'forgejo' | 'gitlab' | null>();
 
 interface ProbeResult {
   ok: boolean;
+  status: number;
   data: any;
+  headers: Headers;
+  text: string;
 }
 
 async function probe(url: string, timeoutMs: number, signal?: AbortSignal): Promise<ProbeResult> {
@@ -56,16 +60,41 @@ async function probe(url: string, timeoutMs: number, signal?: AbortSignal): Prom
   const onAbort = () => controller.abort();
   signal?.addEventListener('abort', onAbort, { once: true });
   try {
-    const res = await fetch(url, { redirect: 'manual', signal: controller.signal });
-    if (!res.ok) return { ok: false, data: null };
-    const data = await res.json().catch(() => null);
-    return { ok: true, data };
+    const res = await fetch(url, {
+      redirect: 'manual',
+      signal: controller.signal,
+      credentials: 'omit',
+    });
+    const text = await res.text().catch(() => '');
+    let data: any = null;
+    try {
+      data = text ? JSON.parse(text) : null;
+    } catch {
+      data = null;
+    }
+    return { ok: res.ok, status: res.status, data, headers: res.headers, text };
   } catch {
-    return { ok: false, data: null };
+    return { ok: false, status: 0, data: null, headers: new Headers(), text: '' };
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener('abort', onAbort);
   }
+}
+
+/**
+ * Current GitLab may require authentication for `/api/v4/version` and answer
+ * 401. A GitLab-specific response header or body is still a GitLab signal.
+ */
+function isGitlabUnauthorizedSignal(result: ProbeResult): boolean {
+  if (result.status !== 401) return false;
+  let headerSignal = false;
+  result.headers.forEach((value, name) => {
+    if (/^x-gitlab(?:-|$)/i.test(name) || /gitlab/i.test(value)) headerSignal = true;
+  });
+  if (headerSignal) return true;
+  if (/gitlab/i.test(result.text)) return true;
+  const message = (result.data as any)?.message;
+  return typeof message === 'string' && /^401 unauthorized$/i.test(message.trim());
 }
 
 /**
@@ -88,7 +117,10 @@ export async function detectSelfHostedForge(
   } else {
     if (signal?.aborted) return null;
     const gitlab = await probe(`https://${host}/api/v4/version`, 3000, signal);
-    if (gitlab.ok && typeof (gitlab.data as any)?.version === 'string') {
+    if (
+      (gitlab.ok && typeof (gitlab.data as any)?.version === 'string') ||
+      isGitlabUnauthorizedSignal(gitlab)
+    ) {
       result = 'gitlab';
     }
   }
@@ -97,21 +129,32 @@ export async function detectSelfHostedForge(
   return result;
 }
 
+/** `FORGEJO_*`/`GITLAB_*` from secrets.env merged under the real environment. */
+export function forgeEnv(
+  env: Record<string, string | undefined> = process.env
+): Record<string, string | undefined> {
+  const base = env === process.env ? env : { ...process.env, ...env };
+  return { ...base, ...forgejoVars(base), ...gitlabVars(base) };
+}
+
 /**
- * Sync detection first; when it yields nothing and the opt-in env var is set,
- * probe the self-hosted host (bounded, no credentials). Default: no probing.
+ * Sync detection first (configured host entries from env + secrets.env); then
+ * a per-repo GitLab token file; then the bounded, read-only, credential-free
+ * self-hosted probe (on by default, cached per host). The token file marks the
+ * repo as GitLab; the origin remote still supplies the host.
  */
 export async function resolveBackendWithSelfHosted(
   remoteUrl: string | null,
   env: Record<string, string | undefined>,
   override?: Backend,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  cwd?: string
 ): Promise<Backend | null> {
-  const backend = resolveBackend(remoteUrl, env, override);
+  const backend = resolveBackend(remoteUrl, forgeEnv(env), override);
   if (backend) return backend;
+  if (cwd && hasGitlabProjectTokenFile(cwd)) return 'gitlab';
   const host = remoteHostname(remoteUrl);
   if (!host) return null;
-  if (env.FOUR_GIT_AUTO_DETECT_SELF_HOSTED !== '1') return null;
   return detectSelfHostedForge(host, signal);
 }
 
@@ -122,6 +165,34 @@ export async function getRemoteUrl(cwd: string): Promise<string | null> {
   } catch {
     return null;
   }
+}
+
+export interface ForgeBackendResolution {
+  backend: Backend | null;
+  remoteUrl: string | null;
+}
+
+/**
+ * Shared backend resolution for every forge tool: reads the origin remote and
+ * applies the one detection order (host entries → repo token file → probe).
+ */
+export async function resolveForgeBackend(
+  cwd: string,
+  opts: {
+    backend?: Backend;
+    signal?: AbortSignal;
+    env?: Record<string, string | undefined>;
+  } = {}
+): Promise<ForgeBackendResolution> {
+  const remoteUrl = await getRemoteUrl(cwd);
+  const backend = await resolveBackendWithSelfHosted(
+    remoteUrl,
+    opts.env ?? process.env,
+    opts.backend,
+    opts.signal,
+    cwd
+  );
+  return { backend, remoteUrl };
 }
 
 export interface ForgeContext {
@@ -140,13 +211,10 @@ export async function resolveForgeContext(
   cwd: string,
   opts: { backend?: Backend; repo?: string; signal?: AbortSignal } = {}
 ): Promise<ForgeContextResult> {
-  const remoteUrl = await getRemoteUrl(cwd);
-  const backend = await resolveBackendWithSelfHosted(
-    remoteUrl,
-    { ...process.env, ...forgejoVars(), ...gitlabVars() },
-    opts.backend,
-    opts.signal
-  );
+  const { backend, remoteUrl } = await resolveForgeBackend(cwd, {
+    backend: opts.backend,
+    signal: opts.signal,
+  });
   if (!backend) return { ok: false, message: noBackendMessage(remoteUrl) };
 
   let repo = opts.repo ?? null;

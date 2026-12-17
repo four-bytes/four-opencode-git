@@ -3,7 +3,7 @@
 ## Pointer
 - Meta-repo: `~/four-opencode-plugins/`
 - Repo: `four-bytes/four-opencode-git`
-- Package: `@four-bytes/four-opencode-git` v0.19.0
+- Package: `@four-bytes/four-opencode-git` v0.21.0
 - Build: `bun run build` → `dist/four-opencode-git.js`
 - Test: `bun test`
 
@@ -150,8 +150,11 @@ create/apply/remove; GitLab `forge_issue_create` refuses a milestone; labels app
   `GITLAB_HOST_<NAME>` + `GITLAB_TOKEN_<NAME>`), matched against the origin hostname; never
   written into `process.env`, never sent to another host (`src/lib/secrets.ts`,
   `src/lib/forge-hosts.ts`, `src/lib/forgejo-utils.ts`, `src/lib/gitlab-utils.ts`)
-- Gitea = Forgejo-compatible API (same `FORGEJO_*` host/token vars); `FOUR_GIT_AUTO_DETECT_SELF_HOSTED=1`
-  opts into bounded read-only self-hosted detection on unknown hosts (default off)
+- Gitea = Forgejo-compatible API (same `FORGEJO_*` host/token vars); self-hosted detection
+  is on by default: configured host entries (env + `secrets.env`) → per-repo GitLab token
+  file `.local/opencode/gitlab*.token` → bounded, read-only, credential-free endpoint probe
+  (`/api/v1/version`, `/api/v4/version`, cached per host; 401 with a GitLab header/body counts).
+  GitLab works without a host entry using the origin host as API base (#145).
 
 ## Loading
 ```jsonc

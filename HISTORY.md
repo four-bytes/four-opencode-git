@@ -1,5 +1,23 @@
 # HISTORY — four-opencode-git
 
+## 0.21.0 — self-hosted GitLab detection (#145)
+- Forge tools now share one backend resolver and detect self-hosted GitLab in order:
+  configured host entries (env merged with `secrets.env`, env wins per key), then a
+  per-repo token file `<repo-root>/.local/opencode/gitlab*.token`, then the bounded
+  credential-free endpoint probe (`/api/v1/version`, `/api/v4/version`).
+- The endpoint probe is on by default (cached per host, no credentials) in every forge
+  tool; a 401 from `/api/v4/version` with a GitLab-specific header or body counts as a
+  GitLab signal. `FOUR_GIT_AUTO_DETECT_SELF_HOSTED` is no longer needed.
+- Self-hosted GitLab works without any `GITLAB_HOST_*`/`GITLAB_TOKEN_*` host entry:
+  the API base is `https://<origin hostname>` from the origin remote, and the token
+  comes from `gitlab.token` or a single `gitlab-<label>.token` (several labelled files
+  are refused with a clear error). Host entries still keep their configured base and
+  the #142 precedence (repo token file > exported env > `secrets.env`).
+- Tests: `tests/mcp-gitlab-selfhosted-e2e.test.ts` exercises issue create, label list
+  and MR create over MCP with an empty `secrets.env` and only `gitlab-scale.token`;
+  focused detection-order, no-host-entry, ambiguity, probe-default/401 and precedence
+  tests added.
+
 ## 0.20.1 — Post-merge cleanup finds squash-merged PRs on all forges (#139)
 - `git_post_merge_cleanup`, `git_branch delete` and `forge_branch_cleanup` now look up
   merged PRs/MRs by the exact head commit sha instead of the source branch name, so
@@ -30,21 +48,6 @@
   `tests/gitlab-project-token.test.ts` cover two repos on one host against a fake GitLab,
   mode-644 refusal and that no token appears in output.
 
-
-## 0.20.0 — GitLab token per repo (#142)
-- `getGitLabConfig` reads a per-repo project access token from
-  `<repo-root>/.local/opencode/gitlab-<label>.token` (lowercase `<NAME>` of the matching
-  `GITLAB_HOST_<NAME>` entry, e.g. `GITLAB_HOST_SCALE` → `gitlab-scale.token`; the unlabelled
-  entry and bare gitlab.com token use `gitlab.token`). It takes precedence over the host
-  entry's token from env or `~/.config/four-git/secrets.env`, so two repos on one host can
-  use different tokens.
-- The file only supplies the token: the API base always comes from the host entry (never
-  the file), and the token is sent only to the origin remote's host.
-- A token file with group or world permissions is refused with a message naming the file,
-  never the token; empty or whitespace-containing files are refused too.
-- README documents naming, precedence and troubleshooting. Tests in
-  `tests/gitlab-project-token.test.ts` cover two repos on one host against a fake GitLab,
-  mode-644 refusal and that no token appears in output.
 ## 0.19.0 — GitLab issue and label backend (#141)
 - `forge_issue_create`, `forge_issue_get`, `forge_issue_comment_create`, `forge_issue_comment_list`,
   `issue_list` and the `forge_label_*` tools now work on GitLab, including self-hosted hosts

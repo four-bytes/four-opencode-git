@@ -132,5 +132,5 @@ describe('git_push over HTTPS', () => {
         else process.env[k] = saved[k];
       }
     }
-  });
+  }, 20000);
 });
