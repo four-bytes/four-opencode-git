@@ -1,5 +1,25 @@
 # HISTORY — four-opencode-git
 
+## 0.22.0 — Per-client token directory (#148)
+- The per-repo GitLab token directory is now chosen by client profile: `--client claude|opencode`
+  on the MCP CLI and `FOUR_GIT_CLIENT` in the environment (precedence: explicit flag > env >
+  default `opencode`). The opencode plugin path keeps the default `opencode`.
+- Only two fixed directory names are accepted: `claude` → `.local/claude` and
+  `opencode` → `.local/opencode`. No free path input and no fallback to the other client's
+  directory. An invalid `--client` value is a usage error (exit 2); an invalid
+  `FOUR_GIT_CLIENT` is a configuration error naming the allowed values.
+- `getGitLabConfig`, `listGitlabProjectTokenFiles` and `hasGitlabProjectTokenFile` (backend
+  detection in `forge-resolver.ts`) all use the selected profile. Missing-token errors name
+  the expected file (`<repo-root>/.local/<client>/gitlab.token` or `gitlab-<label>.token`) in
+  both the host-entry and no-host-entry paths; the mode 600 / group-world permission check
+  stays enforced and token values are never printed.
+- Tests: `tests/gitlab-project-token.test.ts` covers both profiles, `FOUR_GIT_CLIENT`, invalid
+  profile, no cross-client fallback (host entry and no host entry), expected-file messages and
+  mode-644 refusal; `tests/mcp.test.ts` covers flag parsing/precedence, invalid flag/env,
+  USAGE and a real child process where `--client claude` reads `.local/claude` against a
+  local fake GitLab. README documents `--client`, `FOUR_GIT_CLIENT`, fixed directories, no
+  fallback and the expected-file troubleshooting rows.
+
 ## 0.21.0 — self-hosted GitLab detection (#145)
 - Forge tools now share one backend resolver and detect self-hosted GitLab in order:
   configured host entries (env merged with `secrets.env`, env wins per key), then a

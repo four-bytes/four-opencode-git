@@ -15,5 +15,11 @@ const empty = mkdtempSync(join(tmpdir(), 'git-test-xdg-'));
 process.env.XDG_CONFIG_HOME = empty;
 process.env.HOME = empty;
 for (const key of Object.keys(process.env)) {
-  if (key.startsWith('FORGEJO_') || key.startsWith('GITLAB_')) delete process.env[key];
+  if (
+    key === 'FOUR_GIT_CLIENT' ||
+    key.startsWith('FORGEJO_') ||
+    key.startsWith('GITLAB_')
+  ) {
+    delete process.env[key];
+  }
 }

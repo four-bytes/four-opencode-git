@@ -3,6 +3,7 @@
 
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
+import { clientTokenDir, resolveClientProfile, type ClientProfile } from './client-profile';
 import { logDebugEvent } from './debug-logger';
 import { originUrl, parseConfiguredHost, remoteHostname } from './forge-hosts';
 import { warnOnce } from './plugin-log';
@@ -51,7 +52,6 @@ export interface GitLabHostEntry {
 
 const HOST_KEY = /^GITLAB_HOST(?:_([A-Z0-9_]+))?$/;
 const TOKEN_KEY = /^GITLAB_TOKEN(?:_([A-Z0-9_]+))?$/;
-const PROJECT_TOKEN_DIR = join('.local', 'opencode');
 const PROJECT_TOKEN_FILE = /^gitlab(?:-[a-z0-9_]+)?\.token$/;
 
 const hostVar = (label: string) => (label ? `GITLAB_HOST_${label}` : 'GITLAB_HOST');
@@ -216,13 +216,8 @@ type ProjectTokenRead =
   | { kind: 'ok'; token: string }
   | { kind: 'error'; message: string };
 
-/**
- * Candidate per-repo GitLab token files in `<repo-root>/.local/opencode`:
- * `gitlab.token` and `gitlab-<label>.token`, sorted. Missing directories and
- * unreadable paths yield an empty list.
- */
-export function listGitlabProjectTokenFiles(cwd: string): string[] {
-  const dir = join(repoRoot(cwd), PROJECT_TOKEN_DIR);
+function listProjectTokenFilesIn(root: string, profile: ClientProfile): string[] {
+  const dir = join(root, clientTokenDir(profile));
   try {
     return readdirSync(dir)
       .filter((name) => PROJECT_TOKEN_FILE.test(name))
@@ -233,12 +228,30 @@ export function listGitlabProjectTokenFiles(cwd: string): string[] {
 }
 
 /**
+ * Candidate per-repo GitLab token files in `<repo-root>/.local/<client>`:
+ * `gitlab.token` and `gitlab-<label>.token`, sorted. `<client>` is the selected
+ * profile (`claude` or `opencode`, default `opencode`). Missing directories,
+ * unreadable paths and an invalid `FOUR_GIT_CLIENT` yield an empty list.
+ */
+export function listGitlabProjectTokenFiles(
+  cwd: string,
+  env: Record<string, string | undefined> = process.env
+): string[] {
+  const client = resolveClientProfile(env);
+  if (!client.ok) return [];
+  return listProjectTokenFilesIn(repoRoot(cwd), client.profile);
+}
+
+/**
  * Whether the repo has any per-repo GitLab token file. Used by backend
  * detection: the file marks the repo as GitLab, the origin remote supplies the
  * host and the token is only ever paired with that host.
  */
-export function hasGitlabProjectTokenFile(cwd: string): boolean {
-  return listGitlabProjectTokenFiles(cwd).length > 0;
+export function hasGitlabProjectTokenFile(
+  cwd: string,
+  env: Record<string, string | undefined> = process.env
+): boolean {
+  return listGitlabProjectTokenFiles(cwd, env).length > 0;
 }
 
 /**
@@ -282,9 +295,13 @@ function readGitlabProjectTokenFile(path: string): ProjectTokenRead {
   return { kind: 'ok', token };
 }
 
-/** Read `<repo-root>/.local/opencode/gitlab-<label>.token`. */
-function readGitlabProjectToken(cwd: string, label: string): ProjectTokenRead {
-  const path = join(repoRoot(cwd), PROJECT_TOKEN_DIR, gitlabProjectTokenFilename(label));
+/** Read `<repo-root>/.local/<client>/gitlab-<label>.token`. */
+function readGitlabProjectToken(
+  root: string,
+  profile: ClientProfile,
+  label: string
+): ProjectTokenRead {
+  const path = join(root, clientTokenDir(profile), gitlabProjectTokenFilename(label));
   return readGitlabProjectTokenFile(path);
 }
 
@@ -294,9 +311,12 @@ function readGitlabProjectToken(cwd: string, label: string): ProjectTokenRead {
  * candidate. Several labelled files are refused — never guess which host/token
  * pair was meant.
  */
-function readGitlabProjectTokenWithoutLabel(cwd: string): ProjectTokenRead {
-  const dir = join(repoRoot(cwd), PROJECT_TOKEN_DIR);
-  const names = listGitlabProjectTokenFiles(cwd);
+function readGitlabProjectTokenWithoutLabel(
+  root: string,
+  profile: ClientProfile
+): ProjectTokenRead {
+  const dir = join(root, clientTokenDir(profile));
+  const names = listProjectTokenFilesIn(root, profile);
   if (names.length === 0) return { kind: 'none' };
 
   if (names.includes('gitlab.token')) {
@@ -315,8 +335,10 @@ function readGitlabProjectTokenWithoutLabel(cwd: string): ProjectTokenRead {
  * Resolve the GitLab config for the repo at `cwd`: origin hostname → the one
  * configured entry with that hostname → its base, or without any host entry
  * the origin hostname itself (`https://<hostname>`). Token precedence, highest
- * first: the per-repo file `<repo-root>/.local/opencode/gitlab-<label>.token`,
- * then an exported variable, then `~/.config/four-git/secrets.env`. The token
+ * first: the per-repo file `<repo-root>/.local/<client>/gitlab-<label>.token`,
+ * then an exported variable, then `~/.config/four-git/secrets.env`. The client
+ * profile (`--client` or `FOUR_GIT_CLIENT`, default `opencode`) picks the fixed
+ * directory; there is no fallback to the other client's directory. The token
  * file only supplies the token; the API base always comes from the host entry
  * or the origin remote, never from the file.
  */
@@ -324,6 +346,13 @@ export function getGitLabConfig(
   cwd?: string,
   env: Record<string, string | undefined> = process.env
 ): GitLabConfigResult {
+  const client = resolveClientProfile(env);
+  if (!client.ok) {
+    logDebugEvent('gitlab.config.missing', { reason: client.message });
+    return { ok: false, message: client.message };
+  }
+  const profile = client.profile;
+
   const path = globalSecretsPath(env);
   if (isGroupOrWorldReadable(path)) {
     warnOnce('gitlab.secrets.mode', `${path} is readable by group/others — chmod 600 it`);
@@ -334,13 +363,15 @@ export function getGitLabConfig(
     warnOnce(`gitlab.config:${warning}`, warning);
   }
 
+  const root = cwd ? repoRoot(cwd) : undefined;
+  const tokenDir = clientTokenDir(profile);
   const remoteUrl = cwd ? originUrl(cwd) : null;
   const match = matchGitLabHost(remoteUrl, vars, path);
   if (!match.ok) {
-    if (match.kind === 'no-host-entry' && cwd) {
+    if (match.kind === 'no-host-entry' && cwd && root) {
       const hostname = remoteHostname(remoteUrl);
       if (hostname) {
-        const projectToken = readGitlabProjectTokenWithoutLabel(cwd);
+        const projectToken = readGitlabProjectTokenWithoutLabel(root, profile);
         if (projectToken.kind === 'error') {
           logDebugEvent('gitlab.config.missing', { reason: projectToken.message });
           return { ok: false, message: projectToken.message };
@@ -348,6 +379,14 @@ export function getGitLabConfig(
         if (projectToken.kind === 'ok') {
           return { ok: true, config: { token: projectToken.token, host: `https://${hostname}` } };
         }
+        const expected = `${join(root, tokenDir, 'gitlab.token')} or ${join(
+          root,
+          tokenDir,
+          'gitlab-<label>.token'
+        )}`;
+        const missing = `${match.message}; expected token file: ${expected}`;
+        logDebugEvent('gitlab.config.missing', { reason: missing });
+        return { ok: false, message: missing };
       }
     }
     logDebugEvent('gitlab.config.missing', { reason: match.message });
@@ -355,8 +394,8 @@ export function getGitLabConfig(
   }
 
   const entry = match.entry;
-  if (cwd) {
-    const projectToken = readGitlabProjectToken(cwd, entry.label);
+  if (root) {
+    const projectToken = readGitlabProjectToken(root, profile, entry.label);
     if (projectToken.kind === 'error') {
       logDebugEvent('gitlab.config.missing', { reason: projectToken.message });
       return { ok: false, message: projectToken.message };
@@ -367,9 +406,17 @@ export function getGitLabConfig(
   }
 
   if (!entry.token) {
+    const expected =
+      root !== undefined
+        ? `; expected token file: ${join(
+            root,
+            tokenDir,
+            gitlabProjectTokenFilename(entry.label)
+          )}`
+        : '';
     const result = {
       ok: false as const,
-      message: `No GitLab token for ${entry.hostname} (set ${tokenVar(entry.label)})`,
+      message: `No GitLab token for ${entry.hostname} (set ${tokenVar(entry.label)})${expected}`,
     };
     logDebugEvent('gitlab.config.missing', { reason: result.message });
     return result;

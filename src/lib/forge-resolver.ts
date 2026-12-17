@@ -152,7 +152,7 @@ export async function resolveBackendWithSelfHosted(
 ): Promise<Backend | null> {
   const backend = resolveBackend(remoteUrl, forgeEnv(env), override);
   if (backend) return backend;
-  if (cwd && hasGitlabProjectTokenFile(cwd)) return 'gitlab';
+  if (cwd && hasGitlabProjectTokenFile(cwd, env)) return 'gitlab';
   const host = remoteHostname(remoteUrl);
   if (!host) return null;
   return detectSelfHostedForge(host, signal);

@@ -18,6 +18,7 @@
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import type { ToolDefinition } from '@opencode-ai/plugin';
 
+import { setClientProfile } from './lib/client-profile';
 import { assertRoot, McpConfigError, parseArgs, USAGE, UsageError } from './mcp/args';
 import type { RootFs } from './mcp/args';
 import { buildMcpServer, formatToolListing, planTools } from './mcp/server';
@@ -303,6 +304,10 @@ export async function main(
       io.stderr(`four-opencode-git-mcp: ${error.message}\n\n${USAGE}`);
       return 2;
     }
+    if (error instanceof McpConfigError) {
+      io.stderr(`four-opencode-git-mcp: ${error.message}\n`);
+      return 2;
+    }
     throw error;
   }
 
@@ -310,6 +315,13 @@ export async function main(
     io.stdout(USAGE);
     return 0;
   }
+
+  // Apply the resolved client profile before any tool can run. The setter is
+  // restored after short-lived modes so in-process tests do not leak it.
+  const previousClient = setClientProfile(args.client);
+  const restoreClient = (): void => {
+    setClientProfile(previousClient);
+  };
 
   if (args.listTools) {
     try {
@@ -321,6 +333,8 @@ export async function main(
         return 2;
       }
       throw error;
+    } finally {
+      restoreClient();
     }
     return 0;
   }
@@ -331,6 +345,7 @@ export async function main(
     root = assertRoot(args.root, process.cwd(), options.rootFs);
     built = buildMcpServer({ root, readOnly: args.readOnly, registry: options.registry });
   } catch (error) {
+    restoreClient();
     if (error instanceof UsageError || error instanceof McpConfigError) {
       io.stderr(`four-opencode-git-mcp: ${error.message}\n`);
       return 2;
@@ -362,6 +377,7 @@ export async function main(
       // closing the server so the diagnostic names the real backlog.
       const pending = built.inFlight.size();
       await built.server.close().catch(() => undefined);
+      restoreClient();
       // Flush *after* the close: the response of the last handler is sent one
       // promise link later, and only then is it queued on stdout (#114).
       // The watchdog is armed only while a drain is pending and cancelled the

@@ -4,13 +4,19 @@
 /**
  * CLI arguments for the `four-opencode-git` MCP server (#95).
  *
- * No argument-parser dependency: four flags, and every one must fail loudly
- * instead of being silently ignored. Unknown flags and positional arguments are
- * usage errors (exit 2), matching the four-mcp CLI.
+ * No argument-parser dependency: every flag must fail loudly instead of being
+ * silently ignored. Unknown flags and positional arguments are usage errors
+ * (exit 2), matching the four-mcp CLI.
  */
 
 import { accessSync, constants, statSync } from 'node:fs';
 import { resolve } from 'node:path';
+import {
+  DEFAULT_CLIENT_PROFILE,
+  isClientProfile,
+  resolveClientProfileFromEnv,
+  type ClientProfile,
+} from '../lib/client-profile';
 import { McpConfigError } from './adapter';
 
 export class UsageError extends Error {
@@ -24,6 +30,8 @@ export interface McpArgs {
   readonly readOnly: boolean;
   readonly listTools: boolean;
   readonly help: boolean;
+  /** Client token profile: `--client` flag > `FOUR_GIT_CLIENT` env > `opencode`. */
+  readonly client: ClientProfile;
 }
 
 function readFlag(argv: string[], index: number, flag: string): { value: string; nextIndex: number } {
@@ -40,11 +48,15 @@ function readFlag(argv: string[], index: number, flag: string): { value: string;
   return { value, nextIndex: index };
 }
 
-export function parseArgs(argv: string[]): McpArgs {
+export function parseArgs(
+  argv: string[],
+  env: Record<string, string | undefined> = process.env
+): McpArgs {
   let root: string | undefined;
   let readOnly = true;
   let listTools = false;
   let help = false;
+  let clientFlag: ClientProfile | undefined;
 
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index]!;
@@ -71,13 +83,36 @@ export function parseArgs(argv: string[]): McpArgs {
       index = read.nextIndex;
       continue;
     }
+    if (arg === '--client' || arg.startsWith('--client=')) {
+      const read = readFlag(argv, index, '--client');
+      if (!isClientProfile(read.value)) {
+        throw new UsageError(`--client must be claude or opencode (got "${read.value}").`);
+      }
+      clientFlag = read.value;
+      index = read.nextIndex;
+      continue;
+    }
     if (arg.startsWith('-')) {
       throw new UsageError(`Unknown flag: ${arg}`);
     }
     throw new UsageError(`Unexpected argument: ${arg} (the server takes flags only).`);
   }
 
-  return { root, readOnly, listTools, help };
+  let client: ClientProfile;
+  if (clientFlag !== undefined) {
+    client = clientFlag;
+  } else {
+    const resolved = resolveClientProfileFromEnv(env);
+    if (resolved.ok) {
+      client = resolved.profile;
+    } else if (help) {
+      client = DEFAULT_CLIENT_PROFILE;
+    } else {
+      throw new McpConfigError(resolved.message);
+    }
+  }
+
+  return { root, readOnly, listTools, help, client };
 }
 
 /**
@@ -162,13 +197,18 @@ export function assertRoot(
 export const USAGE = `four-opencode-git MCP server — stdio (JSON-RPC)
 
 Usage:
-  four-opencode-git-mcp --root <dir> [--allow-write]
+  four-opencode-git-mcp --root <dir> [--client claude|opencode] [--allow-write]
   four-opencode-git-mcp --root <dir> --list-tools
   four-opencode-git-mcp --help
 
 Flags:
   --root <dir>     Workspace root the server owns. Mandatory; exit 2 when
                    missing, inaccessible or not a directory.
+  --client <name>  Client token profile: claude or opencode (default opencode;
+                   FOUR_GIT_CLIENT env is used when the flag is absent). Selects
+                   the fixed per-repo directory .local/<client>/ for GitLab
+                   token files; there is no cross-client fallback. Invalid
+                   value is a usage error (exit 2).
   --read-only      Default. Mutating tools are not registered at all, so they
                    are absent from tools/list.
   --allow-write    Opt out of read-only mode and register mutating tools
