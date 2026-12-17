@@ -1,5 +1,21 @@
 # HISTORY — four-opencode-git
 
+## 0.24.0 — GitLab merge permission on protected branches (#154)
+- `forge_pr_merge` on GitLab now reads the target branch protection
+  (`GET projects/<enc>/protected_branches/<branch>`) and the token role from
+  `GET projects/<enc>` (`permissions.project_access` / `group_access`, highest level)
+  before merging. A Developer token on a Maintainers-only protected branch is refused
+  without a merge call, naming the role, branch, allowed merge roles and the fix
+  (Settings → Repository → Protected branches).
+- A 401/403 from the merge endpoint maps to the same role/protected-branch explanation
+  (using the gathered info, graceful when unavailable).
+- `forge_pr_status` on GitLab adds `can merge: yes|no (<role> vs. allowed to merge:
+  <allowed or "not protected">)`; a 404 on the protected-branch lookup means not
+  protected and never fails the status.
+- README troubleshooting row for GitLab HTTP 401/403 on merge; tests cover the Developer
+  refusal without a merge call, an allowed role proceeding, 401/403 mapping and the
+  status line.
+
 ## 0.23.1 — forge_issue_comment_list limit returns the newest comments (#152)
 - All three comment formatters (`formatGhIssueComments`, `formatGitlabIssueComments`,
   `formatForgejoIssueComments`) now sort comments chronologically ascending by `created_at`

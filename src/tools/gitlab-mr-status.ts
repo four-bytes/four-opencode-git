@@ -5,6 +5,7 @@ import { tool } from '@opencode-ai/plugin';
 import { getGitLabConfig, getGitLabProjectId, gitlabApi } from '../lib/gitlab-utils';
 import { logDebugEvent } from '../lib/debug-logger';
 import { formatGitlabReviewLines, gitlabProjectPath } from '../lib/gitlab-discussions';
+import { fetchGitlabMergeAccess, formatGitlabMergeAccessLine } from '../lib/gitlab-permissions';
 
 // ────────────────────────────────────────────────────────────────
 // Core — reusable, takes an already-resolved project id
@@ -27,10 +28,18 @@ export async function getGitlabMrStatus(
   const approvals = await gitlabApi(`projects/${project}/merge_requests/${iid}/approvals`, cfg.config);
 
   const mr = result.data;
+  const projectResult = await gitlabApi(`projects/${project}`, cfg.config);
+  const mergeAccess = await fetchGitlabMergeAccess(
+    project,
+    mr?.target_branch,
+    projectResult.ok ? projectResult.data : null,
+    cfg.config
+  );
   const lines = [
     `MR !${mr.iid}: ${mr.title}`,
     `  State:     ${mr.state}`,
     `  Mergeable: ${mr.merge_status}`,
+    `  ${formatGitlabMergeAccessLine(mergeAccess)}`,
     `  Source:    ${mr.source_branch} → ${mr.target_branch}`,
     `  Author:    ${mr.author?.name || 'unknown'}`,
     ...formatGitlabReviewLines(mr, approvals.ok ? approvals.data : null),

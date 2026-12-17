@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2025-2026 Four Bytes
 //
-// GitLab merge request merge (#150): method mapping, project-setting refusals,
-// pre-merge checks and the optional rebase, against a stubbed fetch. The token
+// GitLab merge request merge (#150) and protected-branch permissions (#154):
+// method mapping, project-setting refusals, pre-merge checks, the optional
+// rebase and role-vs-protection checks against a stubbed fetch. The token
 // must only reach the configured host; no live calls.
 
 import { afterAll, afterEach, beforeAll, describe, expect, it, mock } from 'bun:test';
@@ -10,6 +11,13 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { forgePrMergeTool } from '../src/tools/forge-pr-merge';
+import { forgePrStatusTool } from '../src/tools/forge-pr-status';
+import {
+  formatGitlabMergeAccessLine,
+  gitlabMayMerge,
+  gitlabRoleName,
+  gitlabTokenAccessLevel,
+} from '../src/lib/gitlab-permissions';
 import {
   formatGitlabMergeError,
   gitlabFastForwardRefusal,
@@ -127,6 +135,7 @@ function routes(opts: {
   discussions?: any[];
   merge?: Answer;
   rebase?: Answer;
+  protectedBranches?: Record<string, Answer | undefined>;
 }) {
   let mrIndex = 0;
   const mrs = Array.isArray(opts.mr) ? opts.mr : [opts.mr ?? OPEN_MR];
@@ -137,6 +146,10 @@ function routes(opts: {
       return { json: mr };
     }
     if (method === 'GET' && url === BASE) return { json: opts.project ?? PROJECT };
+    if (method === 'GET' && url.startsWith(`${BASE}/protected_branches/`)) {
+      const branch = decodeURIComponent(url.slice(`${BASE}/protected_branches/`.length));
+      return opts.protectedBranches?.[branch];
+    }
     if (method === 'GET' && url.startsWith(`${MR_URL}/discussions?`)) return { json: opts.discussions ?? [] };
     if (method === 'PUT' && url === `${MR_URL}/rebase`) return opts.rebase ?? { status: 202, json: OPEN_MR };
     if (method === 'PUT' && url === `${MR_URL}/merge`) {
@@ -203,6 +216,59 @@ describe('pure GitLab merge helpers', () => {
     );
     expect(formatGitlabMergeError(5, 'merge', 409, 'SHA mismatch')).toContain('head moved');
     expect(formatGitlabMergeError(5, 'merge', 500)).toContain('HTTP 500');
+  });
+});
+
+describe('GitLab protected-branch permissions (#154)', () => {
+  it('maps access levels to human role names and takes the highest project/group level', () => {
+    expect(gitlabRoleName(10)).toBe('Guest');
+    expect(gitlabRoleName(20)).toBe('Reporter');
+    expect(gitlabRoleName(30)).toBe('Developer');
+    expect(gitlabRoleName(40)).toBe('Maintainer');
+    expect(gitlabRoleName(50)).toBe('Owner');
+    expect(
+      gitlabTokenAccessLevel({
+        permissions: { project_access: { access_level: 30 }, group_access: { access_level: 40 } },
+      })
+    ).toBe(40);
+    expect(gitlabTokenAccessLevel({})).toBeNull();
+  });
+
+  it('compares the token role with the minimum allowed merge access level', () => {
+    const denied = { branch: 'develop', roleLevel: 30, protectedBranch: true, allowedLevels: [40] };
+    expect(gitlabMayMerge(denied)).toBe(false);
+    expect(formatGitlabMergeAccessLine(denied)).toBe(
+      'can merge: no (Developer vs. allowed to merge: Maintainers)'
+    );
+
+    const allowed = { branch: 'develop', roleLevel: 30, protectedBranch: true, allowedLevels: [30, 40] };
+    expect(gitlabMayMerge(allowed)).toBe(true);
+    expect(formatGitlabMergeAccessLine(allowed)).toBe(
+      'can merge: yes (Developer vs. allowed to merge: Developers, Maintainers)'
+    );
+
+    const unprotected = { branch: 'develop', roleLevel: 30, protectedBranch: false, allowedLevels: null };
+    expect(gitlabMayMerge(unprotected)).toBe(true);
+    expect(formatGitlabMergeAccessLine(unprotected)).toBe(
+      'can merge: yes (Developer vs. allowed to merge: not protected)'
+    );
+  });
+
+  it('maps 401/403 from the merge endpoint to the permission explanation', () => {
+    const permission = { branch: 'develop', roleLevel: 30, protectedBranch: true, allowedLevels: [40] };
+    expect(formatGitlabMergeError(5, 'merge', 401, '401 Unauthorized', permission)).toBe(
+      '✗ MR !5 not merged: the token (role Developer) may not merge into protected branch "develop" (allowed to merge: Maintainers). Change Settings → Repository → Protected branches or use a Maintainer token.'
+    );
+    const unavailable = formatGitlabMergeError(5, 'merge', 403, '403 Forbidden', {
+      branch: 'develop',
+      roleLevel: 30,
+      protectedBranch: null,
+      allowedLevels: null,
+    });
+    expect(unavailable).toContain('may not merge into the protected target branch "develop"');
+    expect(unavailable).toContain('role Developer');
+    expect(unavailable).toContain('Settings → Repository → Protected branches');
+    expect(formatGitlabMergeError(5, 'merge', 401)).toContain('may not merge');
   });
 });
 
@@ -361,5 +427,129 @@ describe('forge_pr_merge on GitLab', () => {
     const out = await forgePrMergeTool.execute({ pr: 5, method: 'rebase-merge' }, ctx);
     expect(out).toContain('not supported by GitLab');
     expect(calls).toHaveLength(0);
+  });
+
+  it('refuses a Developer token on a Maintainers-only protected branch without calling merge', async () => {
+    const { ctx } = setup();
+    const calls = stubFetch(
+      routes({
+        mr: { ...OPEN_MR, target_branch: 'develop' },
+        project: { ...PROJECT, permissions: { project_access: { access_level: 30 } } },
+        protectedBranches: {
+          develop: { json: { name: 'develop', merge_access_levels: [{ access_level: 40 }] } },
+        },
+      })
+    );
+
+    const out = await forgePrMergeTool.execute({ pr: 5, method: 'merge' }, ctx);
+
+    expect(out).toBe(
+      '[gitlab] ✗ MR !5 not merged: the token (role Developer) may not merge into protected branch "develop" (allowed to merge: Maintainers). Change Settings → Repository → Protected branches or use a Maintainer token.'
+    );
+    expect(calls.some((c) => c.method === 'PUT')).toBe(false);
+    expect(calls.some((c) => c.method === 'GET' && c.url === `${BASE}/protected_branches/develop`)).toBe(true);
+  });
+
+  it('proceeds with the merge when the token role meets the protected branch merge access', async () => {
+    const { ctx } = setup();
+    const calls = stubFetch(
+      routes({
+        mr: { ...OPEN_MR, target_branch: 'develop' },
+        project: { ...PROJECT, permissions: { project_access: { access_level: 30 } } },
+        protectedBranches: {
+          develop: {
+            json: {
+              name: 'develop',
+              merge_access_levels: [{ access_level: 30 }, { access_level: 40 }],
+            },
+          },
+        },
+      })
+    );
+
+    const out = await forgePrMergeTool.execute({ pr: 5, method: 'merge' }, ctx);
+
+    expect(out).toContain('✓ MR !5 merged via merge');
+    expect(calls.some((c) => c.method === 'PUT' && c.url === `${MR_URL}/merge`)).toBe(true);
+  });
+
+  it('maps a 401 from the merge endpoint to the role/protected-branch explanation', async () => {
+    const { ctx } = setup();
+    const calls = stubFetch(
+      routes({
+        mr: { ...OPEN_MR, target_branch: 'develop' },
+        project: { ...PROJECT, permissions: { project_access: { access_level: 30 } } },
+        protectedBranches: {
+          develop: {
+            json: {
+              name: 'develop',
+              merge_access_levels: [{ access_level: 30 }, { access_level: 40 }],
+            },
+          },
+        },
+        merge: { status: 401, json: { message: '401 Unauthorized' } },
+      })
+    );
+
+    const out = await forgePrMergeTool.execute({ pr: 5, method: 'merge' }, ctx);
+
+    expect(out).toContain('GitLab refused the merge (HTTP 401)');
+    expect(out).toContain('role Developer');
+    expect(out).toContain('protected target branch "develop"');
+    expect(out).toContain('allowed to merge: Developers, Maintainers');
+    expect(out).toContain('Settings → Repository → Protected branches');
+    expect(calls.some((c) => c.method === 'PUT' && c.url === `${MR_URL}/merge`)).toBe(true);
+  });
+
+  it('maps a 403 from the merge endpoint gracefully when protection info is unavailable', async () => {
+    const { ctx } = setup();
+    stubFetch(
+      routes({
+        mr: { ...OPEN_MR, target_branch: 'develop' },
+        project: { ...PROJECT },
+        protectedBranches: { develop: { status: 500, json: { message: 'boom' } } },
+        merge: { status: 403, json: { message: '403 Forbidden' } },
+      })
+    );
+
+    const out = await forgePrMergeTool.execute({ pr: 5, method: 'merge' }, ctx);
+
+    expect(out).toContain('GitLab refused the merge (HTTP 403)');
+    expect(out).toContain('may not merge into the protected target branch "develop"');
+    expect(out).toContain('Settings → Repository → Protected branches');
+  });
+});
+
+describe('forge_pr_status on GitLab (#154)', () => {
+  it('shows can merge: no for a Developer token vs. Maintainers-only protection', async () => {
+    const { ctx } = setup();
+    stubFetch(
+      routes({
+        mr: { ...OPEN_MR, target_branch: 'develop' },
+        project: { ...PROJECT, permissions: { project_access: { access_level: 30 } } },
+        protectedBranches: {
+          develop: { json: { name: 'develop', merge_access_levels: [{ access_level: 40 }] } },
+        },
+      })
+    );
+
+    const out = await forgePrStatusTool.execute({ pr: 5 }, ctx);
+
+    expect(out).toContain('can merge: no (Developer vs. allowed to merge: Maintainers)');
+  });
+
+  it('shows can merge: yes and does not fail when the protected-branch lookup returns 404', async () => {
+    const { ctx } = setup();
+    const calls = stubFetch(
+      routes({
+        mr: { ...OPEN_MR, target_branch: 'develop' },
+        project: { ...PROJECT, permissions: { project_access: { access_level: 30 } } },
+      })
+    );
+
+    const out = await forgePrStatusTool.execute({ pr: 5 }, ctx);
+
+    expect(out).toContain('can merge: yes (Developer vs. allowed to merge: not protected)');
+    expect(calls.some((c) => c.method === 'GET' && c.url === `${BASE}/protected_branches/develop`)).toBe(true);
   });
 });

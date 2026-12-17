@@ -10,6 +10,12 @@ import {
   openHumanThreads,
 } from '../lib/gitlab-discussions';
 import { getGitLabConfig, gitlabApi, type GitLabConfig } from '../lib/gitlab-utils';
+import {
+  fetchGitlabMergeAccess,
+  formatGitlabMergePermissionFailure,
+  gitlabMergeAccessRefusal,
+  type GitlabMergeAccess,
+} from '../lib/gitlab-permissions';
 
 const METHODS = ['squash', 'merge', 'fast-forward-only'] as const;
 export type GitlabMergeMethod = (typeof METHODS)[number];
@@ -98,7 +104,16 @@ export function gitlabFastForwardRefusal(n: number, method: string, project: any
 }
 
 /** Map a failed merge call to one line. Pure — exported for testing. */
-export function formatGitlabMergeError(n: number, method: string, status: number, error?: string): string {
+export function formatGitlabMergeError(
+  n: number,
+  method: string,
+  status: number,
+  error?: string,
+  permission?: GitlabMergeAccess | null
+): string {
+  if (status === 401 || status === 403) {
+    return formatGitlabMergePermissionFailure(n, status, permission);
+  }
   const detail = error ? `: ${error}` : '';
   const lower = (error ?? '').toLowerCase();
   if (lower.includes('squash')) {
@@ -163,6 +178,11 @@ export async function mergeGitlabMr(
   let refusal = gitlabPreMergeRefusal(mr, settings);
   if (refusal) return refusal;
 
+  // The token role must meet the target branch's protected-branch merge access.
+  const mergeAccess = await fetchGitlabMergeAccess(project, mr?.target_branch, settings, config);
+  const accessRefusal = gitlabMergeAccessRefusal(iid, mergeAccess);
+  if (accessRefusal) return accessRefusal;
+
   // An open human thread blocks the merge regardless of project settings. If the
   // discussions cannot be read, refuse rather than merge blind.
   const discussions = await fetchGitlabDiscussions(projectId, iid, config);
@@ -212,7 +232,7 @@ export async function mergeGitlabMr(
     method: 'PUT',
     body,
   });
-  if (!result.ok) return formatGitlabMergeError(iid, method, result.status, result.error);
+  if (!result.ok) return formatGitlabMergeError(iid, method, result.status, result.error, mergeAccess);
 
   const merged = result.data ?? {};
   const sha = [merged.merge_commit_sha, merged.squash_commit_sha].find(
