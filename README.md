@@ -583,6 +583,7 @@ token; `chmod 600` it. Two repos on the same host can therefore use different to
 | `GitLab token files: multiple candidates in <dir> (…)` | Several `gitlab-<label>.token` files exist without a host entry. Keep one or add `gitlab.token`. |
 | `HTTP 302 redirect to … not followed — fix GITLAB_HOST` | Set `GITLAB_HOST_<NAME>` to the final URL (e.g. `https://` instead of `http://`, or the new domain). |
 | `HTTP 401` / `HTTP 403` | Token expired, revoked, or missing the `api` scope. |
+| `HTTP 401` / `HTTP 403` on merge (or `the token (role …) may not merge into protected branch "…"`) | The token's role is below the branch's minimum allowed merge access level (for example Developer vs. Maintainers-only). GitLab answers a merge without permission with 401/403. Change **Settings → Repository → Protected branches** → Allowed to merge (e.g. Developers + Maintainers) or use a Maintainer token. `forge_pr_status` shows `can merge: yes|no (role vs. allowed to merge)`. |
 
 Warnings that do not fail a call — a group/world-readable secrets file, a
 `GITLAB_TOKEN_<NAME>` without its `GITLAB_HOST_<NAME>`, an unparseable host value — appear

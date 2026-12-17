@@ -164,7 +164,8 @@ describe('gitlabProjectPath', () => {
 // --- tool paths with a stubbed fetch -------------------------------------------------
 
 const REMOTE = 'git@gitlab.example.test:grp/proj.git';
-const API = 'https://gitlab.example.test/api/v4/projects/grp%2Fproj/merge_requests/5';
+const PROJECT_API = 'https://gitlab.example.test/api/v4/projects/grp%2Fproj';
+const API = `${PROJECT_API}/merge_requests/5`;
 
 let previousXdg: string | undefined;
 let previousGitUtils: Record<string, unknown>;
@@ -305,27 +306,40 @@ describe('GitLab tool paths', () => {
     ]);
   });
 
-  it('forge_pr_status adds blocking threads, reviewers and approvals', async () => {
+  it('forge_pr_status adds blocking threads, reviewers, approvals and the can-merge line', async () => {
     const { ctx } = setup();
-    const calls = stubFetch((url) =>
-      url.endsWith('/approvals')
-        ? { approved_by: [{ user: { username: 'lead' } }], approvals_left: 0 }
-        : {
-            iid: 5,
-            title: 'MR',
-            state: 'opened',
-            merge_status: 'can_be_merged',
-            source_branch: 'feat/x',
-            target_branch: 'develop',
-            author: { name: 'Dev' },
-            blocking_discussions_resolved: false,
-            reviewers: [{ username: 'reviewer' }],
-          }
-    );
+    const calls = stubFetch((url) => {
+      if (url.endsWith('/approvals')) {
+        return { approved_by: [{ user: { username: 'lead' } }], approvals_left: 0 };
+      }
+      if (url === PROJECT_API) {
+        return { permissions: { project_access: { access_level: 30 } } };
+      }
+      if (url === `${PROJECT_API}/protected_branches/develop`) {
+        return { name: 'develop', merge_access_levels: [{ access_level: 40 }] };
+      }
+      return {
+        iid: 5,
+        title: 'MR',
+        state: 'opened',
+        merge_status: 'can_be_merged',
+        source_branch: 'feat/x',
+        target_branch: 'develop',
+        author: { name: 'Dev' },
+        blocking_discussions_resolved: false,
+        reviewers: [{ username: 'reviewer' }],
+      };
+    });
 
     const out = await forgePrStatusTool.execute({ pr: 5 }, ctx);
 
-    expect(calls.map((c) => c.url)).toEqual([API, `${API}/approvals`]);
+    expect(calls.map((c) => c.url)).toEqual([
+      API,
+      `${API}/approvals`,
+      PROJECT_API,
+      `${PROJECT_API}/protected_branches/develop`,
+    ]);
+    expect(out).toContain('  can merge: no (Developer vs. allowed to merge: Maintainers)');
     expect(out).toContain('  Threads:   unresolved blocking threads');
     expect(out).toContain('  Reviewers: reviewer');
     expect(out).toContain('  Approvals: approved by lead');
