@@ -134,7 +134,7 @@ const PROJECT = {
 function routes(opts: {
   mr?: any | any[];
   project?: any;
-  discussions?: any[];
+  discussions?: any[] | any[][];
   merge?: Answer;
   rebase?: Answer;
   protectedBranches?: Record<string, Answer | undefined>;
@@ -142,7 +142,12 @@ function routes(opts: {
 }) {
   let mrIndex = 0;
   let pollIndex = 0;
+  let discussionIndex = 0;
   const mrs = Array.isArray(opts.mr) ? opts.mr : [opts.mr ?? OPEN_MR];
+  const discussionSeq =
+    Array.isArray(opts.discussions) && Array.isArray(opts.discussions[0])
+      ? (opts.discussions as any[][])
+      : null;
   const polls = opts.polls ?? [{ ...OPEN_MR, rebase_in_progress: false }];
   return (url: string, method: string): Answer | undefined => {
     if (method === 'GET' && url === MR_URL) {
@@ -160,7 +165,14 @@ function routes(opts: {
       const branch = decodeURIComponent(url.slice(`${BASE}/protected_branches/`.length));
       return opts.protectedBranches?.[branch];
     }
-    if (method === 'GET' && url.startsWith(`${MR_URL}/discussions?`)) return { json: opts.discussions ?? [] };
+    if (method === 'GET' && url.startsWith(`${MR_URL}/discussions?`)) {
+      if (discussionSeq) {
+        const batch = discussionSeq[Math.min(discussionIndex, discussionSeq.length - 1)] ?? [];
+        discussionIndex++;
+        return { json: batch };
+      }
+      return { json: opts.discussions ?? [] };
+    }
     if (method === 'PUT' && url === `${MR_URL}/rebase`) return opts.rebase ?? { status: 202, json: OPEN_MR };
     if (method === 'PUT' && url === `${MR_URL}/merge`) {
       return opts.merge ?? { json: { ...OPEN_MR, state: 'merged', merge_commit_sha: '1234567890abcdef' } };
@@ -457,6 +469,135 @@ describe('forge_pr_merge on GitLab', () => {
 
     expect(out).toContain('rebase did not finish within');
     expect(out).toContain('forge_pr_status');
+    expect(calls.some((c) => c.method === 'PUT' && c.url === `${MR_URL}/merge`)).toBe(false);
+  });
+
+  it('aborts an in-progress async rebase wait and never merges', async () => {
+    const { ctx } = setup();
+    const needRebase = {
+      ...OPEN_MR,
+      merge_status: 'cannot_be_merged',
+      detailed_merge_status: 'need_rebase',
+    };
+    const calls = stubFetch(
+      routes({
+        mr: needRebase,
+        project: { ...PROJECT, merge_method: 'ff' },
+        polls: [{ ...needRebase, rebase_in_progress: true }],
+      })
+    );
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 20);
+    try {
+      const out = await forgePrMergeTool.execute(
+        { pr: 5, method: 'fast-forward-only', rebase: true },
+        { ...ctx, abort: controller.signal, signal: controller.signal }
+      );
+      expect(out).toContain('merge aborted — not merged');
+      expect(calls.some((c) => c.method === 'PUT' && c.url === `${MR_URL}/merge`)).toBe(false);
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+
+  it('refuses when an open human thread appears while waiting for the rebase', async () => {
+    const { ctx } = setup();
+    const needRebase = {
+      ...OPEN_MR,
+      merge_status: 'cannot_be_merged',
+      detailed_merge_status: 'need_rebase',
+    };
+    const updated = { ...OPEN_MR, detailed_merge_status: 'mergeable', sha: 'fedcba0987654321' };
+    const calls = stubFetch(
+      routes({
+        mr: [needRebase, updated],
+        project: { ...PROJECT, merge_method: 'ff' },
+        polls: [{ ...updated, rebase_in_progress: false }],
+        discussions: [[], [INLINE_OPEN]],
+      })
+    );
+
+    const out = await forgePrMergeTool.execute({ pr: 5, method: 'fast-forward-only', rebase: true }, ctx);
+
+    expect(out).toContain('not merged');
+    expect(out).toContain('open human thread');
+    expect(calls.some((c) => c.method === 'PUT' && c.url === `${MR_URL}/merge`)).toBe(false);
+  });
+
+  it('retries transient rebase poll failures and merges when a later poll succeeds', async () => {
+    const { ctx } = setup();
+    const needRebase = {
+      ...OPEN_MR,
+      merge_status: 'cannot_be_merged',
+      detailed_merge_status: 'need_rebase',
+    };
+    const updated = { ...OPEN_MR, detailed_merge_status: 'mergeable', sha: 'fedcba0987654321' };
+    const base = routes({
+      mr: [needRebase, updated],
+      project: { ...PROJECT, merge_method: 'ff' },
+    });
+    let polls = 0;
+    const calls = stubFetch((url, method) => {
+      if (method === 'GET' && url === POLL_URL) {
+        polls++;
+        if (polls === 1) return { status: 500, json: { message: 'boom' } };
+        return { json: { ...updated, rebase_in_progress: false } };
+      }
+      return base(url, method);
+    });
+
+    const out = await mergeGitlabMr(
+      'grp/proj',
+      5,
+      'fast-forward-only',
+      undefined,
+      undefined,
+      true,
+      ctx.directory,
+      true,
+      { rebasePollMs: 1, rebaseTimeoutMs: 1000 }
+    );
+
+    expect(out).toContain('merged via fast-forward-only');
+    expect(polls).toBe(2);
+    const mergeCall = calls.find((c) => c.method === 'PUT' && c.url === `${MR_URL}/merge`);
+    expect(mergeCall?.body).toEqual({ should_remove_source_branch: true, sha: 'fedcba0987654321' });
+  });
+
+  it('refuses after three consecutive failed rebase status polls', async () => {
+    const { ctx } = setup();
+    const needRebase = {
+      ...OPEN_MR,
+      merge_status: 'cannot_be_merged',
+      detailed_merge_status: 'need_rebase',
+    };
+    const base = routes({
+      mr: needRebase,
+      project: { ...PROJECT, merge_method: 'ff' },
+    });
+    let polls = 0;
+    const calls = stubFetch((url, method) => {
+      if (method === 'GET' && url === POLL_URL) {
+        polls++;
+        return { status: 500, json: { message: 'boom' } };
+      }
+      return base(url, method);
+    });
+
+    const out = await mergeGitlabMr(
+      'grp/proj',
+      5,
+      'fast-forward-only',
+      undefined,
+      undefined,
+      true,
+      ctx.directory,
+      true,
+      { rebasePollMs: 1, rebaseTimeoutMs: 1000 }
+    );
+
+    expect(polls).toBe(3);
+    expect(out).toContain('Could not check rebase progress of MR !5');
     expect(calls.some((c) => c.method === 'PUT' && c.url === `${MR_URL}/merge`)).toBe(false);
   });
 

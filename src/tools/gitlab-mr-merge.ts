@@ -24,6 +24,8 @@ export type GitlabMergeMethod = (typeof METHODS)[number];
 export const GITLAB_REBASE_POLL_MS = 2000;
 /** Default maximum wait for GitLab's asynchronous rebase to finish (ms). */
 export const GITLAB_REBASE_TIMEOUT_MS = 60000;
+/** Consecutive failed rebase status polls tolerated before refusing. */
+const MAX_REBASE_POLL_FAILURES = 3;
 
 export interface GitlabMrMergeOptions {
   /** Poll interval in ms (default 2000). */
@@ -162,8 +164,8 @@ async function fetchGitlabMr(
   return { ok: true, mr: result.data };
 }
 
-function rebaseAbortedMessage(iid: number): string {
-  return `✗ MR !${iid} rebase aborted — not merged.`;
+function mergeAbortedMessage(iid: number): string {
+  return `✗ MR !${iid} merge aborted — not merged.`;
 }
 
 function sleepAbortable(ms: number, signal?: AbortSignal): Promise<'ok' | 'aborted'> {
@@ -195,13 +197,35 @@ async function waitForGitlabRebase(
 ): Promise<string | null> {
   const start = Date.now();
   const path = `projects/${project}/merge_requests/${iid}?include_rebase_in_progress=true`;
+  const timeoutMessage = () => {
+    const limit =
+      opts.timeoutMs >= 1000 ? `${Math.round(opts.timeoutMs / 1000)}s` : `${opts.timeoutMs}ms`;
+    return `✗ MR !${iid} rebase did not finish within ${limit} — check forge_pr_status and try again.`;
+  };
+  let failures = 0;
   for (;;) {
-    if (opts.signal?.aborted) return rebaseAbortedMessage(iid);
-    const result = await gitlabApi(path, config, { signal: opts.signal });
-    if (opts.signal?.aborted) return rebaseAbortedMessage(iid);
+    if (opts.signal?.aborted) return mergeAbortedMessage(iid);
+    const elapsedBefore = Date.now() - start;
+    if (elapsedBefore >= opts.timeoutMs) return timeoutMessage();
+    const result = await gitlabApi(path, config, {
+      signal: opts.signal,
+      timeoutMs: Math.max(1, opts.timeoutMs - elapsedBefore),
+    });
+    if (opts.signal?.aborted) return mergeAbortedMessage(iid);
+    if (Date.now() - start >= opts.timeoutMs) return timeoutMessage();
     if (!result.ok) {
-      return `✗ Could not check rebase progress of MR !${iid}: ${result.error}`;
+      failures++;
+      if (failures >= MAX_REBASE_POLL_FAILURES) {
+        return `✗ Could not check rebase progress of MR !${iid}: ${result.error}`;
+      }
+      const slept = await sleepAbortable(
+        Math.min(opts.pollMs, Math.max(1, opts.timeoutMs - (Date.now() - start))),
+        opts.signal
+      );
+      if (slept === 'aborted') return mergeAbortedMessage(iid);
+      continue;
     }
+    failures = 0;
     const mr = result.data ?? {};
     const mergeError = typeof mr.merge_error === 'string' ? mr.merge_error.trim() : '';
     if (mergeError) {
@@ -209,14 +233,11 @@ async function waitForGitlabRebase(
     }
     if (mr.rebase_in_progress !== true) return null;
 
-    const elapsed = Date.now() - start;
-    if (elapsed >= opts.timeoutMs) {
-      const limit =
-        opts.timeoutMs >= 1000 ? `${Math.round(opts.timeoutMs / 1000)}s` : `${opts.timeoutMs}ms`;
-      return `✗ MR !${iid} rebase did not finish within ${limit} — check forge_pr_status and try again.`;
-    }
-    const slept = await sleepAbortable(Math.min(opts.pollMs, opts.timeoutMs - elapsed), opts.signal);
-    if (slept === 'aborted') return rebaseAbortedMessage(iid);
+    const slept = await sleepAbortable(
+      Math.min(opts.pollMs, Math.max(1, opts.timeoutMs - (Date.now() - start))),
+      opts.signal
+    );
+    if (slept === 'aborted') return mergeAbortedMessage(iid);
   }
 }
 
@@ -245,12 +266,12 @@ export async function mergeGitlabMr(
   const timeoutMs = options.rebaseTimeoutMs ?? GITLAB_REBASE_TIMEOUT_MS;
 
   const first = await fetchGitlabMr(project, iid, config, signal);
-  if (signal?.aborted) return rebaseAbortedMessage(iid);
+  if (signal?.aborted) return mergeAbortedMessage(iid);
   if (!first.ok) return first.message;
   let mr = first.mr;
 
   const projResult = await gitlabApi(`projects/${project}`, config, { signal });
-  if (signal?.aborted) return rebaseAbortedMessage(iid);
+  if (signal?.aborted) return mergeAbortedMessage(iid);
   if (!projResult.ok) return `Failed to get GitLab project settings: ${projResult.error}`;
   const settings = projResult.data ?? {};
 
@@ -280,12 +301,12 @@ export async function mergeGitlabMr(
     if (!rebase) {
       return `✗ MR !${iid} needs a rebase before it can be merged (fast-forward/semi-linear) — re-run with rebase=true or rebase on ${mr?.target_branch ?? 'the target branch'} and push.`;
     }
-    if (signal?.aborted) return rebaseAbortedMessage(iid);
+    if (signal?.aborted) return mergeAbortedMessage(iid);
     const rebased = await gitlabApi(`projects/${project}/merge_requests/${iid}/rebase`, config, {
       method: 'PUT',
       signal,
     });
-    if (signal?.aborted) return rebaseAbortedMessage(iid);
+    if (signal?.aborted) return mergeAbortedMessage(iid);
     if (!rebased.ok) return `✗ Could not rebase MR !${iid}: ${rebased.error}`;
 
     // GitLab rebases asynchronously (~20s); wait until rebase_in_progress is false.
@@ -293,16 +314,25 @@ export async function mergeGitlabMr(
     if (pollRefusal) return pollRefusal;
 
     const after = await fetchGitlabMr(project, iid, config, signal);
-    if (signal?.aborted) return rebaseAbortedMessage(iid);
+    if (signal?.aborted) return mergeAbortedMessage(iid);
     if (!after.ok) return after.message;
     mr = after.mr;
     refusal = gitlabPreMergeRefusal(mr, settings);
     if (refusal) return refusal;
     if (gitlabNeedsRebase(mr, settings)) {
-      return `✗ MR !${iid} still needs a rebase after the rebase completed — check forge_pr_status and try again.`;
+      return `✗ MR !${iid} still needs a rebase after the rebase request — check forge_pr_status and try again.`;
+    }
+
+    const afterDiscussions = await fetchGitlabDiscussions(projectId, iid, config);
+    if (!afterDiscussions.ok) {
+      return `✗ Could not read discussions of MR !${iid} — not merged.`;
+    }
+    const afterThreads = mapGitlabThreads(afterDiscussions.discussions);
+    if (openHumanThreads(afterThreads).length > 0) {
+      return `✗ MR !${iid} not merged: ${formatGitlabThreadLine(afterThreads)}.`;
     }
   }
-  if (signal?.aborted) return rebaseAbortedMessage(iid);
+  if (signal?.aborted) return mergeAbortedMessage(iid);
 
   const body: Record<string, unknown> = {
     should_remove_source_branch: deleteBranch,
@@ -323,8 +353,12 @@ export async function mergeGitlabMr(
     body,
     signal,
   });
-  if (signal?.aborted) return rebaseAbortedMessage(iid);
-  if (!result.ok) return formatGitlabMergeError(iid, method, result.status, result.error, mergeAccess);
+  if (!result.ok) {
+    if (signal?.aborted) {
+      return `✗ MR !${iid} merge was interrupted — outcome unknown, check forge_pr_status before retrying.`;
+    }
+    return formatGitlabMergeError(iid, method, result.status, result.error, mergeAccess);
+  }
 
   const merged = result.data ?? {};
   const sha = [merged.merge_commit_sha, merged.squash_commit_sha].find(

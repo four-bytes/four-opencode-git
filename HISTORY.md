@@ -10,7 +10,7 @@
 - After the rebase finishes it re-reads the MR (latest sha/status), re-runs the pre-merge
   refusal and `gitlabNeedsRebase`, then merges as before.
 - The tool context abort signal (`abort`/`signal`) is threaded through `gitlabApi` and
-  the abortable poll sleep; abort returns a clear "rebase aborted — not merged" line.
+  the abortable poll sleep; abort returns a clear "merge aborted — not merged" line.
   `mergeGitlabMr` accepts optional `{ rebasePollMs, rebaseTimeoutMs, signal }` for tests.
 - Tests cover async in-progress → finished polling (new sha merged), timeout, and
   `merge_error` refusal against a fake GitLab; `forge_pr_merge` description updated.

@@ -36,10 +36,14 @@ export const forgePrMergeTool = tool({
     const backendOverride = args.backend as Backend | undefined;
     const cwd = ctx.directory;
 
+    const signal =
+      (ctx as { abort?: AbortSignal; signal?: AbortSignal }).abort ??
+      (ctx as { signal?: AbortSignal }).signal;
+
     logDebugEvent('forge_pr_merge.start', { pr, method, deleteBranch });
 
     try {
-      const resolved = await resolveForgeContext(cwd, { backend: backendOverride, repo });
+      const resolved = await resolveForgeContext(cwd, { backend: backendOverride, repo, signal });
       if (!resolved.ok) return resolved.message;
       const { backend, repo: target } = resolved.ctx;
 
@@ -49,7 +53,6 @@ export const forgePrMergeTool = tool({
         if (method === 'rebase' || method === 'rebase-merge') {
           return `Merge method "${method}" is not supported by GitLab — use merge, squash, or fast-forward-only.`;
         }
-        const signal = (ctx as { abort?: AbortSignal }).abort ?? (ctx as { signal?: AbortSignal }).signal;
         const output = await mergeGitlabMr(
           target!,
           pr,
