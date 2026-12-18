@@ -1,5 +1,22 @@
 # HISTORY — four-opencode-git
 
+## 0.28.0 — git_merge, and git_commit concludes a merge (#168)
+- New `git_merge` (mutating, `--allow-write`): merges `ref` into the current branch with
+  `--no-ff`, so a feature branch stays current with its base without a rebase and force push.
+  Clean merge: `✓ merged <ref> (<sha>) into <branch>: <merge sha> (n file(s), +a -d)`; a ref
+  already contained is reported, nothing committed. Conflict: one line with the conflicted paths,
+  the tree stays in the merge state; `abort: true` runs `git merge --abort`. Optional `message`
+  (signature check as in `git_commit`). Refuses a detached HEAD, a default/protected branch,
+  tracked changes, an unfinished merge/rebase, an unknown or option-like ref.
+- `git_commit` concludes a merge in progress: `paths`/`all` stage the resolved files, open
+  conflicts are refused with their paths, the commit takes the whole merge, `message` is optional
+  there (git's merge message). Outside a merge it still requires a message. A conflicted file
+  that still carries `<<<<<<<`/`>>>>>>>` lines is refused before staging, since `git add` would
+  mark it resolved markers and all (also with `all: true`).
+- The second gap in #168 (a worktree branch tracking `origin/main`) was already closed:
+  `git_worktree add` and `git_branch` create branches with `--no-track`.
+- Tool count 50 (76 with the legacy profile); read-only profile unchanged (20/32).
+
 ## 0.27.2 — gh_bot_review reads cubic-dev-ai inline review threads (#161)
 - `gh_bot_review` now reads cubic-dev-ai inline findings from GraphQL review threads
   (`fetchGhThreadData` + `mapGhThreads`) instead of only REST reviews/issue comments, so open

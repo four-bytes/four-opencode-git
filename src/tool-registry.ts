@@ -19,6 +19,7 @@ import { gitPullTool } from './tools/git-pull';
 import { gitBranchTool } from './tools/git-branch';
 import { gitWorktreeTool } from './tools/git-worktree';
 import { gitCommitTool } from './tools/git-commit';
+import { gitMergeTool } from './tools/git-merge';
 import { gitPushTool } from './tools/git-push';
 import { gitPostMergeCleanupTool } from './tools/git-post-merge-cleanup';
 import { forgeBranchCleanupTool } from './tools/forge-branch-cleanup';
@@ -110,6 +111,7 @@ export function buildToolMap(legacyEnabled: boolean): Record<string, ToolDefinit
     git_branch: gitBranchTool,
     git_worktree: gitWorktreeTool,
     git_commit: gitCommitTool,
+    git_merge: gitMergeTool,
     git_push: gitPushTool,
     git_post_merge_cleanup: gitPostMergeCleanupTool,
     issue_list: issueListTool,

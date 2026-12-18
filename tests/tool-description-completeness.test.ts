@@ -64,9 +64,9 @@ afterEach(() => {
 });
 
 describe('tool descriptions: both registry profiles', () => {
-  test('default profile registers 49 tools (20 of them in read-only mode)', () => {
+  test('default profile registers 50 tools (20 of them in read-only mode)', () => {
     const registry = registryFor(false);
-    expect(Object.keys(registry)).toHaveLength(49);
+    expect(Object.keys(registry)).toHaveLength(50);
     expect(selectTools(registry, { readOnly: true }).registered).toHaveLength(20);
     const missing = Object.entries(registry).flatMap(([name, definition]) =>
       findUndescribed(name, definition),
@@ -76,9 +76,9 @@ describe('tool descriptions: both registry profiles', () => {
     );
   });
 
-  test('legacy profile (FOUR_GIT_LEGACY_TOOLS=1) registers 75 tools (32 read-only)', () => {
+  test('legacy profile (FOUR_GIT_LEGACY_TOOLS=1) registers 76 tools (32 read-only)', () => {
     const registry = registryFor(true);
-    expect(Object.keys(registry)).toHaveLength(75);
+    expect(Object.keys(registry)).toHaveLength(76);
     expect(selectTools(registry, { readOnly: true }).registered).toHaveLength(32);
     const missing = Object.entries(registry).flatMap(([name, definition]) =>
       findUndescribed(name, definition),

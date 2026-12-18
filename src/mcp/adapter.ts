@@ -190,6 +190,7 @@ const MUTATING_TOOLS = [
   'git_branch', // create / switch / delete (local; remote=true: DELETE branch via forge API)
   'git_worktree', // worktree add / remove
   'git_commit', // commit on a feature branch
+  'git_merge', // merge a ref into a feature branch (#168)
   'git_push', // push the current branch (force only with lease)
   'git_post_merge_cleanup', // switch default, fast-forward, delete merged branch
   'forge_branch_cleanup', // DELETE merged remote branches when dry_run=false

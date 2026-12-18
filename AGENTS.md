@@ -3,11 +3,11 @@
 ## Pointer
 - Meta-repo: `~/four-opencode-plugins/`
 - Repo: `four-bytes/four-opencode-git`
-- Package: `@four-bytes/four-opencode-git` v0.27.2
+- Package: `@four-bytes/four-opencode-git` v0.28.0
 - Build: `bun run build` → `dist/four-opencode-git.js`
 - Test: `bun test`
 
-## Tool Stack (49 default · 75 with the legacy profile)
+## Tool Stack (50 default · 76 with the legacy profile)
 **`forge_*` replaces the DUPLICATE provider-specific tools** — only `gh_*`/`gitlab_*`/`forgejo_*` tools that duplicate `forge_*`/`issue_list` are registered with `FOUR_GIT_LEGACY_TOOLS=1` (default off). Provider-only tools with no `forge_*` equivalent (`gh_bot_review`, `gh_release_info`, `gh_pr_comment`, `forgejo_repo_list`, `forgejo_repo_create`, `forgejo_repo_archive`, `gitlab_mr_comment`) stay always on.
 ### forge_workflow_dispatch — start a CI run
 `POST /repos/{repo}/actions/workflows/{file}/dispatches` with `{ref, inputs}` (Forgejo API, GitHub via
@@ -69,7 +69,7 @@ returns `No issue backend for <host>.` as a plain string.
 - `git_log_structured` — parsed log with author/date/file filters + `pickaxe`/`grep_diff` history search, `all` (ref decoration) and `range` (e.g. `main..master`). Saves ~50% tokens
 
 ### Git write tools (#124)
-`git_fetch`, `git_pull`, `git_branch`, `git_worktree`, `forge_branch_cleanup`, `git_commit`, `git_push`,
+`git_fetch`, `git_pull`, `git_branch`, `git_worktree`, `forge_branch_cleanup`, `git_commit`, `git_merge` (#168), `git_push`,
 `git_post_merge_cleanup` — mutating, only with
 `--allow-write`. Rules: one line of output, refuse on a doubtful state (dirty tree, detached HEAD,
 diverged branch, current/default/checked-out branch), never `-D`/`--force` blindly (an unmerged
@@ -83,7 +83,11 @@ track their start point. Network auth in `src/lib/git-auth.ts`: the inherited cr
 token via `GIT_ASKPASS` env (never argv/URL/config, redacted), `gh auth git-credential` for
 github.com, no redirects, 120 s kill. Remote branch API for all forges: `src/lib/forge-branches.ts`.
 Commit/push never touch a protected branch (main, master, remote default, `FOUR_GIT_PROTECTED_BRANCHES`);
-commit refuses co-author/tool signatures; push is same-name only, force only with lease. Full cycle
+commit refuses co-author/tool signatures; push is same-name only, force only with lease.
+`git_merge` (#168) merges a ref into a feature branch (`--no-ff`, conflicts reported, `abort`); `git_commit`
+concludes a merge in progress: stages the resolutions, refuses open conflicts and conflicted files that
+still carry `<<<<<<<`/`>>>>>>>` lines (paths from `diff -z` against the repo root, read errors fail closed;
+a file that legitimately contains such a line needs the shell). Full cycle
 without shell git: `tests/git-cycle-e2e.test.ts` (fake Forgejo + bare remote).
 
 ### GitHub (11 tools)
@@ -173,7 +177,7 @@ Per-repo token lookup falls back from a linked worktree root to the main checkou
 - `forgejo_repo_archive` — set/clear `archived` on `owner/repo` (default: origin repo)
 
 ## Architecture
-- Entry: `src/four-opencode-git.ts` — registers all 49 tools (75 with `FOUR_GIT_LEGACY_TOOLS=1`)
+- Entry: `src/four-opencode-git.ts` — registers all 50 tools (76 with `FOUR_GIT_LEGACY_TOOLS=1`)
 - Tools: `src/tools/` — one file per tool; analysis tools export execute fns used by git_analyze dispatcher
 - Lib: `src/lib/` — git-utils.ts, gh-utils.ts, gh-reviews.ts, gitlab-utils.ts, forgejo-utils.ts, forge-hosts.ts, forgejo-reviews.ts, secrets.ts, plugin-log.ts, debug-logger.ts, diff-parse.ts, pr-agent-review.ts
 - Tests: `tests/` — bun-native

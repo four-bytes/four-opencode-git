@@ -65,6 +65,51 @@ export async function inProgressReason(cwd: string): Promise<string | null> {
   return null;
 }
 
+/** True when a merge (MERGE_HEAD) is in progress. */
+export async function mergeInProgress(cwd: string): Promise<boolean> {
+  const p = await git(['rev-parse', '--git-path', 'MERGE_HEAD'], cwd);
+  return p.ok && existsSync(resolve(cwd, p.stdout));
+}
+
+/** Paths with unresolved conflicts (index stage > 0), relative to the repository root, unquoted. */
+export async function conflictedPaths(cwd: string): Promise<string[]> {
+  // -z: no C-quoting of non-ASCII names ("\303\244.txt"), which would make a later lookup miss.
+  const r = await git(['diff', '--name-only', '-z', '--diff-filter=U'], cwd);
+  return r.ok ? [...new Set(r.stdout.split('\0').filter((p) => p !== ''))] : [];
+}
+
+/** Absolute repository root of cwd, or cwd itself when git cannot say. */
+export async function repoRoot(cwd: string): Promise<string> {
+  const r = await git(['rev-parse', '--show-toplevel'], cwd);
+  return r.ok && r.stdout ? r.stdout : cwd;
+}
+
+/** Co-author trailers and tool signatures: never written by the write tools, refused in a message. */
+const CO_AUTHOR = /^\s*co-authored-by\s*:/im;
+/** A "Generated with/by …" signature counts only in the trailer block (last paragraph). */
+const GENERATED = /^\s*generated (?:with|by)\b/im;
+
+export function hasSignature(message: string): boolean {
+  if (CO_AUTHOR.test(message) || message.includes('🤖')) return true;
+  const paragraphs = message.trim().split(/\n\s*\n/);
+  return paragraphs.length > 1 && GENERATED.test(paragraphs[paragraphs.length - 1]!);
+}
+
+/** `git diff/show --numstat` lines (`added<TAB>deleted<TAB>path`, `-` for binary) → `2 file(s), +10 -2`. */
+export function numstat(out: string): string {
+  let files = 0;
+  let added = 0;
+  let deleted = 0;
+  for (const line of out.split('\n')) {
+    const [a, d] = line.split('\t');
+    if (d === undefined) continue;
+    files++;
+    added += Number(a) || 0;
+    deleted += Number(d) || 0;
+  }
+  return `${files} file(s), +${added} -${deleted}`;
+}
+
 /** Current branch name, null when HEAD is detached. */
 export async function currentBranch(cwd: string): Promise<string | null> {
   // Full ref, not --short: --short says `heads/x` when a tag is also named x.
