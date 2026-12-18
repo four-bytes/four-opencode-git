@@ -8,7 +8,7 @@
 import { afterAll, afterEach, describe, expect, it } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { needsAncestryCheck, selectCleanup } from '../src/tools/forge-branch-cleanup';
 import { forgeBranchCleanupTool } from '../src/tools/forge-branch-cleanup';
 import { gitBranchTool } from '../src/tools/git-branch';
@@ -686,7 +686,7 @@ describe('GitLab rebase-merge cleanup fallback (#164)', () => {
     sh(r.work, 'add', 'x.txt');
     sh(r.work, 'commit', '-q', '-m', 'mismatch main');
     const mainTip = sh(r.work, 'rev-parse', 'main');
-    sh(r.work, 'push', '-q', 'local', 'main');
+    sh(r.work, 'push', '-q', 'local', 'main', 'feat/remote-rebase');
     sh(r.work, 'fetch', '-q', 'local');
     sh(r.work, 'branch', '-D', 'feat/remote-mismatch');
     const calls = stubFetch((method, url) => {
@@ -721,6 +721,91 @@ describe('GitLab rebase-merge cleanup fallback (#164)', () => {
     expect(calls.filter((c) => c.method === 'DELETE').map((c) => c.url)).toEqual([
       `${GL_API}/repository/branches/feat%2Fremote-rebase`,
     ]);
+  });
+
+  it('remote:true refuses a stale listed sha when the remote branch tip has advanced', async () => {
+    const r = repo('git@gitlab.example.test:grp/proj.git');
+    secrets(`GITLAB_HOST_T=${GL}\nGITLAB_TOKEN_T=gl-token\n`);
+    sh(r.work, 'switch', '-q', '-c', 'feat/stale', 'main');
+    writeFileSync(join(r.work, 'same.txt'), 'same content\n');
+    sh(r.work, 'add', 'same.txt');
+    sh(r.work, 'commit', '-q', '-m', 'merged content');
+    const old = sh(r.work, 'rev-parse', 'feat/stale');
+    sh(r.work, 'push', '-q', 'local', 'feat/stale');
+    writeFileSync(join(r.work, 'extra.txt'), 'unmerged advance\n');
+    sh(r.work, 'add', 'extra.txt');
+    sh(r.work, 'commit', '-q', '-m', 'unmerged advance');
+    const advanced = sh(r.work, 'rev-parse', 'feat/stale');
+    sh(r.work, 'push', '-q', 'local', 'feat/stale');
+    sh(r.work, 'switch', '-q', 'main');
+    writeFileSync(join(r.work, 'same.txt'), 'same content\n');
+    sh(r.work, 'add', 'same.txt');
+    sh(r.work, 'commit', '-q', '-m', 'rebased on main');
+    const mainTip = sh(r.work, 'rev-parse', 'main');
+    sh(r.work, 'push', '-q', 'local', 'main');
+    sh(r.work, 'fetch', '-q', 'local');
+    sh(r.work, 'branch', '-D', 'feat/stale');
+    const calls = stubFetch((method, url) => {
+      if (method === 'GET' && url === GL_API) return { json: { default_branch: 'main' } };
+      if (method === 'GET' && url.startsWith(`${GL_API}/repository/branches?`)) {
+        // Stale listing: reports the old sha while the remote branch has moved to `advanced`.
+        return {
+          json: [
+            { name: 'main', commit: { id: mainTip }, protected: true, default: true },
+            { name: 'feat/stale', commit: { id: old }, protected: false },
+          ],
+        };
+      }
+      if (method === 'GET' && url.startsWith(`${GL_API}/merge_requests?state=merged`)) {
+        return {
+          json: [
+            { iid: 43, state: 'merged', source_branch: 'feat/stale', sha: '6'.repeat(40), source_project_id: 7, target_project_id: 7 },
+          ],
+        };
+      }
+      if (method === 'GET' && url.startsWith(`${GL_API}/merge_requests?state=opened`)) return { json: [] };
+      if (method === 'DELETE' && url.startsWith(`${GL_API}/repository/branches/`)) return { status: 204 };
+      return undefined;
+    });
+    expect(await gitBranchTool.execute({ action: 'delete', name: 'feat/stale', remote: true, remote_name: 'local' }, ctx(r.work))).toBe(
+      `✗ git_branch delete: feat/stale on gitlab is not merged (no merged PR/MR with head ${old.slice(0, 7)}, not in main)`
+    );
+    expect(sh(r.work, 'rev-parse', 'refs/remotes/local/feat/stale')).toBe(advanced);
+    expect(calls.filter((c) => c.method === 'DELETE')).toHaveLength(0);
+  });
+
+  it('local fallback refuses a remote that is another repository than origin', async () => {
+    const r = repo('git@gitlab.example.test:grp/proj.git');
+    secrets(`GITLAB_HOST_T=${GL}\nGITLAB_TOKEN_T=gl-token\n`);
+    const other = join(dirname(r.work), 'other.git');
+    sh(r.work, 'init', '-q', '--bare', '-b', 'main', other);
+    sh(r.work, 'switch', '-q', '-c', 'feat/rebase', 'main');
+    writeFileSync(join(r.work, 'same.txt'), 'same content\n');
+    sh(r.work, 'add', 'same.txt');
+    sh(r.work, 'commit', '-q', '-m', 'feature');
+    const tip = sh(r.work, 'rev-parse', 'feat/rebase');
+    sh(r.work, 'switch', '-q', 'main');
+    writeFileSync(join(r.work, 'same.txt'), 'same content\n');
+    sh(r.work, 'add', 'same.txt');
+    sh(r.work, 'commit', '-q', '-m', 'rebased on main');
+    sh(r.work, 'remote', 'add', 'other', other);
+    sh(r.work, 'push', '-q', 'other', 'main');
+    sh(r.work, 'fetch', '-q', 'other');
+    stubFetch((method, url) => {
+      if (method === 'GET' && url === GL_API) return { json: { default_branch: 'main' } };
+      if (method === 'GET' && url.startsWith(`${GL_API}/merge_requests?state=merged`)) {
+        return {
+          json: [
+            { iid: 44, state: 'merged', source_branch: 'feat/rebase', sha: '7'.repeat(40), source_project_id: 7, target_project_id: 7 },
+          ],
+        };
+      }
+      return undefined;
+    });
+    expect(await gitBranchTool.execute({ action: 'delete', name: 'feat/rebase', remote_name: 'other' }, ctx(r.work))).toBe(
+      `✗ git_branch delete: feat/rebase is not merged and no merged PR/MR has its head ${tip.slice(0, 7)} — nothing deleted`
+    );
+    expect(sh(r.work, 'rev-parse', 'refs/heads/feat/rebase')).toBe(tip);
   });
 
   it('git_post_merge_cleanup fast-forwards main and removes the verified branch, keeping mismatch', async () => {

@@ -50,6 +50,7 @@ async function verifiedSourceFallback(
   remote: string
 ): Promise<number | null> {
   if (!tip || tip.startsWith('-')) return null;
+  if (!(await sameRepoAsOrigin(cwd, remote))) return null;
   const merged = await api.mergedHeads();
   if (!merged.ok) return null;
   const candidates: MergedHead[] = [];
@@ -64,7 +65,8 @@ async function verifiedSourceFallback(
   if (!(await refExists(cwd, tip))) {
     const br = await fetchRemote(cwd, remote, branchName);
     if (!br.ok) return null;
-    if (!(await refExists(cwd, tip))) return null;
+    const fetched = (await git(['rev-parse', '--verify', '--quiet', `refs/remotes/${remote}/${branchName}`], cwd)).stdout;
+    if (fetched !== tip) return null;
   }
   const refreshed = await fetchRemote(cwd, remote, def.value);
   if (!refreshed.ok) return null;
@@ -172,13 +174,24 @@ async function deleteRemote(cwd: string, name: string, remote: string, api: Forg
   // (a rewound default branch would otherwise vouch for an unmerged branch).
   const refreshed = pr === null ? await fetchRemote(cwd, remote, def.value) : { ok: true as const };
   if (!refreshed.ok) return { ok: false, text: `cannot refresh ${remote}/${def.value}: ${refreshed.error}` };
-  const merged = pr ?? (await verifiedSourceFallback(api, cwd, name, branch.sha, remote));
+  const notMerged = `${name} on ${api.backend} is not merged (no merged PR/MR with head ${short(branch.sha)}, not in ${def.value})`;
+  let merged: number | null = pr;
+  if (pr === null) {
+    // The reported sha must still be the remote tip: fetch the source branch and compare
+    // the fetched ref before the fallback (or containment) trusts a stale listing entry.
+    const src = await fetchRemote(cwd, remote, name);
+    const srcSha = src.ok
+      ? (await git(['rev-parse', '--verify', '--quiet', `refs/remotes/${remote}/${name}`], cwd)).stdout
+      : '';
+    if (!src.ok || srcSha !== branch.sha) return { ok: false, text: notMerged };
+    merged = await verifiedSourceFallback(api, cwd, name, branch.sha, remote);
+  }
   const contained =
     merged === null &&
     (await refExists(cwd, branch.sha)) &&
     (await git(['merge-base', '--is-ancestor', branch.sha, `refs/remotes/${remote}/${def.value}`], cwd)).ok;
   if (merged === null && !contained) {
-    return { ok: false, text: `${name} on ${api.backend} is not merged (no merged PR/MR with head ${short(branch.sha)}, not in ${def.value})` };
+    return { ok: false, text: notMerged };
   }
   const del = await api.deleteBranch(name);
   if (!del.ok) return { ok: false, text: `${api.backend} refused: ${del.error}` };
