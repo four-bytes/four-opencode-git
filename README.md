@@ -51,13 +51,13 @@ argument; they receive the resolved absolute path.
 
 stdout carries JSON-RPC only in server mode; `--help` and `--list-tools` print their
 text to stdout and exit. Diagnostics go to stderr. `FOUR_GIT_LEGACY_TOOLS=1`
-also applies to the MCP entry (legacy profile: 74 tools instead of 48). Both counts
+also applies to the MCP entry (legacy profile: 75 tools instead of 49). Both counts
 are registry totals: read-only mode — the default — registers only the non-mutating
-ones (19 of 48, 31 of 74 with the legacy profile).
+ones (20 of 49, 32 of 75 with the legacy profile).
 `Tool.Result` is mapped to a single text block — `title`, `metadata` and
 `attachments` are dropped (no MCP channel for them on a call result).
 
-## Tools (48 default · 74 with legacy profile)
+## Tools (49 default · 75 with legacy profile)
 
 > **Legacy provider tools:** the provider-specific `gh_*`, `gitlab_*` and `forgejo_*` tools that
 > **duplicate** `forge_*` / `issue_list` (issue + PR create/list/view/close/comments/review/merge,
@@ -238,12 +238,23 @@ entries (`limit`) and the pagination caps, which are marked when they cut; never
   must succeed); `rebase: true` runs `PUT …/rebase` first when needed (only when asked)
 - `forge_pr_close` — close a PR without merging, with an optional comment; GitLab → not
   supported yet
+- `forge_pr_wait_review` — GitLab MR only: polls every `interval_s` (default 60) until
+  pr-agent finishes or `timeout_s` (default 1800). Reads the current MR head sha, paged
+  status award emoji (`eyes` running, `white_check_mark` clean, `warning` findings,
+  `heavy_minus_sign` skipped, `x` failed; optional case-insensitive `bot_user`) and paged
+  review notes (`last_run.head_sha` must match; skipped/failed finish immediately). One
+  compact line: status, 7-char head sha, active/resolved findings, `security concerns=yes|no`
+  — never the review body. Timeout/abort return the last seen state with
+  `timeout after`/`aborted after`. GitHub/Forgejo → `not supported yet`
 - `forge_label_list` — labels normalized to `name  #color  description`
 - `forge_label_create` — create a label (`color` is six hex digits without `#`)
 - `forge_label_apply` — add labels to an issue/PR (GitLab: issues only); label names are validated first
 - `forge_label_remove` — remove labels from an issue/PR (GitLab: issues only); label names are validated first
 - `forge_reaction_add` — add a reaction (`+1|-1|laugh|confused|heart|hooray|rocket|eyes`)
-- `forge_reaction_list` — reactions as counts, in first-occurrence order
+- `forge_reaction_list` — reactions as counts, in first-occurrence order. GitLab lists
+  award emoji (MR endpoint, 404 falls back to issue endpoint), paged (`per_page=100`,
+  bounded), grouped by emoji name with @user lists and a total line; `forge_reaction_add`
+  stays GitHub/Forgejo only
 - `forge_workflow_dispatch` — **starts** a `workflow_dispatch` run (outward-facing: the workflow may
   build or deploy). `workflow` is the file name (`demo-image.yml`), `ref` defaults to the default
   branch, `inputs` are string key/values. Returns the run id + link when the API returns one, else
@@ -535,6 +546,7 @@ Every forge tool resolves the backend through one shared resolver, in this order
 #### Per-repo token file
 
 A project access token per repository is read from the repo's worktree root (`git rev-parse --show-toplevel`).
+In a linked worktree (created with `git worktree add`) the main checkout's `.local/<client>` token is used when the worktree has none, with a worktree-local token winning.
 The client profile selects one fixed directory: `claude` → `.local/claude`,
 `opencode` → `.local/opencode` (default `opencode`). The MCP server takes `--client claude|opencode`;
 without the flag it reads `FOUR_GIT_CLIENT`, and an explicit flag wins. Only those two names are

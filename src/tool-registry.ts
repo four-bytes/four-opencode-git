@@ -57,6 +57,7 @@ import { forgePrReplyThreadTool } from './tools/forge-pr-reply-thread';
 import { forgePrReviewTool } from './tools/forge-pr-review';
 import { forgePrMergeTool } from './tools/forge-pr-merge';
 import { forgePrCloseTool } from './tools/forge-pr-close';
+import { forgePrWaitReviewTool } from './tools/forge-pr-wait-review';
 import { forgeLabelListTool } from './tools/forge-label-list';
 import { forgeLabelCreateTool } from './tools/forge-label-create';
 import { forgeLabelApplyTool } from './tools/forge-label-apply';
@@ -127,6 +128,7 @@ export function buildToolMap(legacyEnabled: boolean): Record<string, ToolDefinit
     forge_pr_review: forgePrReviewTool,
     forge_pr_merge: forgePrMergeTool,
     forge_pr_close: forgePrCloseTool,
+    forge_pr_wait_review: forgePrWaitReviewTool,
     forge_label_list: forgeLabelListTool,
     forge_label_create: forgeLabelCreateTool,
     forge_label_apply: forgeLabelApplyTool,
