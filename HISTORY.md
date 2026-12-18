@@ -1,5 +1,15 @@
 # HISTORY — four-opencode-git
 
+## 0.25.1 — Per-repo GitLab token from a linked worktree (#157)
+- `src/lib/gitlab-utils.ts` resolves the main worktree root via
+  `git rev-parse --git-common-dir` (its parent, relative output resolved against `cwd`,
+  failure/empty falls back to `cwd`). When `<worktree-root>/.local/<client>/gitlab*.token`
+  is absent, `getGitLabConfig`, `hasGitlabProjectTokenFile` and `listGitlabProjectTokenFiles`
+  fall back to the main checkout's `.local/<client>`; a worktree-local token still wins,
+  the mode-600 check applies to the main file too and the error names the actual file.
+- Tests in `tests/gitlab-project-token.test.ts` cover a linked worktree reading the main
+  checkout token, mode-644 refusal naming the main file and worktree-local precedence.
+
 ## 0.25.0 — GitLab award emoji and pr-agent wait (#158)
 - `forge_reaction_list` on GitLab lists award emoji from the MR endpoint
   (`GET projects/<enc>/merge_requests/<iid>/award_emoji`, 404 falls back to

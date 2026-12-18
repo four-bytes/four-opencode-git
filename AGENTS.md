@@ -3,7 +3,7 @@
 ## Pointer
 - Meta-repo: `~/four-opencode-plugins/`
 - Repo: `four-bytes/four-opencode-git`
-- Package: `@four-bytes/four-opencode-git` v0.25.0
+- Package: `@four-bytes/four-opencode-git` v0.25.1
 - Build: `bun run build` → `dist/four-opencode-git.js`
 - Test: `bun test`
 
@@ -130,6 +130,7 @@ GitHub/Forgejo → `not supported yet`. Pure helpers in `src/lib/pr-agent-review
 existing GitLab host/token config (#82) and `gitlabApi`. Shared helpers in `src/lib/gitlab-issues.ts`.
 Nested group paths are URL-encoded (`group%2Fsubgroup%2Fproject`). Labels are validated before
 create/apply/remove; GitLab `forge_issue_create` refuses a milestone; labels apply to issues only.
+Per-repo token lookup falls back from a linked worktree root to the main checkout root (#157).
 
 ### GitLab (4 tools)
 - `gitlab_mr_create` — create merge request

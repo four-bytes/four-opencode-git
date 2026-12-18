@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2025-2026 Four Bytes
 
-import { readdirSync, readFileSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
 import { clientTokenDir, resolveClientProfile, type ClientProfile } from './client-profile';
 import { logDebugEvent } from './debug-logger';
 import { originUrl, parseConfiguredHost, remoteHostname } from './forge-hosts';
@@ -211,6 +211,140 @@ function repoRoot(cwd: string): string {
   return cwd;
 }
 
+/** One `git rev-parse <arg>` run in `cwd`, or null when git cannot answer. */
+function revParse(cwd: string, arg: string): string | null {
+  try {
+    const result = Bun.spawnSync(['git', 'rev-parse', arg], {
+      cwd,
+      stdout: 'pipe',
+      stderr: 'pipe',
+    });
+    if (result.exitCode === 0) {
+      const value = result.stdout.toString().trim();
+      if (value) return value;
+    }
+  } catch {
+    // No answer from git.
+  }
+  return null;
+}
+
+/** Resolve symlinks when the path exists, else return the resolved path. */
+function realPath(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return resolve(path);
+  }
+}
+
+/** Whether `root` shares the repository's common dir `common`. */
+function isWorktreeOfCommon(root: string, common: string): boolean {
+  const expected = realPath(common);
+  const commonDir = revParse(root, '--git-common-dir');
+  return !!commonDir && realPath(resolve(root, commonDir)) === expected;
+}
+
+/**
+ * Whether `root` is the main checkout sharing `common`: its git dir and common
+ * dir both resolve to `common`. Rejects linked worktrees (git dir differs) and
+ * unrelated checkouts (e.g. a `core.worktree` hint pointing elsewhere), so
+ * token lookup never reads another checkout's `.local/`.
+ */
+function isMainCheckoutFor(root: string, common: string): boolean {
+  if (!isWorktreeOfCommon(root, common)) return false;
+  const gitDir = revParse(root, '--git-dir');
+  return !!gitDir && realPath(resolve(root, gitDir)) === realPath(common);
+}
+
+/** Absolute git common directory for `cwd`, or null when git cannot answer. */
+function gitCommonDir(cwd: string): string | null {
+  const common = revParse(cwd, '--git-common-dir');
+  return common ? resolve(cwd, common) : null;
+}
+
+/**
+ * Main worktree root for `cwd`: the first `worktree <path>` entry from
+ * `git worktree list --porcelain` (main checkout first; bare blocks skipped;
+ * a relocated git dir misreported as main is skipped too). With
+ * `git init --separate-git-dir` git only records the main checkout in
+ * `core.worktree` or the `<common>/gitdir` backlink (`git worktree repair`),
+ * so those are checked before relying on the common dir's parent. Falls back
+ * to the parent of `--git-common-dir`, then `cwd`. In a linked worktree it is
+ * the main checkout, where gitignored `.local/` token files live.
+ */
+function mainWorktreeRoot(cwd: string): string {
+  const common = gitCommonDir(cwd);
+
+  if (common) {
+    try {
+      const config = Bun.spawnSync(
+        ['git', `--git-dir=${common}`, 'config', '--get', 'core.worktree'],
+        { cwd, stdout: 'pipe', stderr: 'pipe' }
+      );
+      if (config.exitCode === 0) {
+        const value = config.stdout.toString().trim();
+        const root = value ? resolve(common, value) : '';
+        if (root && isMainCheckoutFor(root, common)) return root;
+      }
+    } catch {
+      // No usable core.worktree hint.
+    }
+    try {
+      const raw = readFileSync(join(common, 'gitdir'), 'utf-8').trim();
+      if (raw) {
+        const target = resolve(common, raw);
+        const root = basename(target) === '.git' ? dirname(target) : target;
+        if (isMainCheckoutFor(root, common)) return root;
+      }
+    } catch {
+      // No backlink file.
+    }
+  }
+
+  try {
+    const result = Bun.spawnSync(['git', 'worktree', 'list', '--porcelain'], {
+      cwd,
+      stdout: 'pipe',
+      stderr: 'pipe',
+    });
+    if (result.exitCode === 0) {
+      for (const block of result.stdout.toString().split(/\r?\n\r?\n/)) {
+        const lines = block.split(/\r?\n/);
+        const entry = lines.find((line) => line.startsWith('worktree '));
+        if (!entry) continue;
+        if (lines.some((line) => line.trim() === 'bare')) continue;
+        const path = entry.slice('worktree '.length).trim();
+        if (!path) continue;
+        const abs = resolve(cwd, path);
+        if (common && isMainCheckoutFor(abs, common)) return abs;
+      }
+    }
+  } catch {
+    // Fall through to --git-common-dir.
+  }
+  if (common) {
+    const parent = dirname(common);
+    if (isMainCheckoutFor(parent, common)) return parent;
+  }
+  return cwd;
+}
+
+/**
+ * Roots searched for per-repo token files, in precedence order: the worktree
+ * root first, then the main worktree root (only when it differs). `.local/` is
+ * gitignored, so a linked worktree normally reads the main checkout's token.
+ */
+function tokenRoots(cwd: string): string[] {
+  const root = repoRoot(cwd);
+  const common = gitCommonDir(cwd);
+  const main = mainWorktreeRoot(cwd);
+  const roots: string[] = [];
+  if (!common || isWorktreeOfCommon(root, common)) roots.push(root);
+  if (main !== root) roots.push(main);
+  return roots.length > 0 ? roots : [cwd];
+}
+
 type ProjectTokenRead =
   | { kind: 'none' }
   | { kind: 'ok'; token: string }
@@ -227,11 +361,21 @@ function listProjectTokenFilesIn(root: string, profile: ClientProfile): string[]
   }
 }
 
+function listProjectTokenFilesInRoots(roots: string[], profile: ClientProfile): string[] {
+  for (const root of roots) {
+    const names = listProjectTokenFilesIn(root, profile);
+    if (names.length > 0) return names;
+  }
+  return [];
+}
+
 /**
  * Candidate per-repo GitLab token files in `<repo-root>/.local/<client>`:
  * `gitlab.token` and `gitlab-<label>.token`, sorted. `<client>` is the selected
- * profile (`claude` or `opencode`, default `opencode`). Missing directories,
- * unreadable paths and an invalid `FOUR_GIT_CLIENT` yield an empty list.
+ * profile (`claude` or `opencode`, default `opencode`). In a linked worktree
+ * the worktree root is searched first, then the main worktree root. Missing
+ * directories, unreadable paths and an invalid `FOUR_GIT_CLIENT` yield an
+ * empty list.
  */
 export function listGitlabProjectTokenFiles(
   cwd: string,
@@ -239,7 +383,7 @@ export function listGitlabProjectTokenFiles(
 ): string[] {
   const client = resolveClientProfile(env);
   if (!client.ok) return [];
-  return listProjectTokenFilesIn(repoRoot(cwd), client.profile);
+  return listProjectTokenFilesInRoots(tokenRoots(cwd), client.profile);
 }
 
 /**
@@ -295,40 +439,50 @@ function readGitlabProjectTokenFile(path: string): ProjectTokenRead {
   return { kind: 'ok', token };
 }
 
-/** Read `<repo-root>/.local/<client>/gitlab-<label>.token`. */
+/** Read `<repo-root>/.local/<client>/gitlab-<label>.token` and fall back to the main worktree root. */
 function readGitlabProjectToken(
-  root: string,
+  roots: string[],
   profile: ClientProfile,
   label: string
 ): ProjectTokenRead {
-  const path = join(root, clientTokenDir(profile), gitlabProjectTokenFilename(label));
-  return readGitlabProjectTokenFile(path);
+  for (const root of roots) {
+    const path = join(root, clientTokenDir(profile), gitlabProjectTokenFilename(label));
+    const read = readGitlabProjectTokenFile(path);
+    if (read.kind !== 'none') return read;
+  }
+  return { kind: 'none' };
 }
 
 /**
  * Read a per-repo token without a host-entry label: `gitlab.token` is accepted
  * directly; a single `gitlab-<label>.token` is accepted when it is the only
  * candidate. Several labelled files are refused — never guess which host/token
- * pair was meant.
+ * pair was meant. The worktree root wins over the main worktree root.
  */
 function readGitlabProjectTokenWithoutLabel(
-  root: string,
+  roots: string[],
   profile: ClientProfile
 ): ProjectTokenRead {
-  const dir = join(root, clientTokenDir(profile));
-  const names = listProjectTokenFilesIn(root, profile);
-  if (names.length === 0) return { kind: 'none' };
+  for (const root of roots) {
+    const dir = join(root, clientTokenDir(profile));
+    const names = listProjectTokenFilesIn(root, profile);
+    if (names.length === 0) continue;
 
-  if (names.includes('gitlab.token')) {
-    return readGitlabProjectTokenFile(join(dir, 'gitlab.token'));
+    if (names.includes('gitlab.token')) {
+      const read = readGitlabProjectTokenFile(join(dir, 'gitlab.token'));
+      if (read.kind !== 'none') return read;
+      continue;
+    }
+    if (names.length > 1) {
+      return {
+        kind: 'error',
+        message: `GitLab token files: multiple candidates in ${dir} (${names.join(', ')}) — keep exactly one or add gitlab.token`,
+      };
+    }
+    const read = readGitlabProjectTokenFile(join(dir, names[0]!));
+    if (read.kind !== 'none') return read;
   }
-  if (names.length > 1) {
-    return {
-      kind: 'error',
-      message: `GitLab token files: multiple candidates in ${dir} (${names.join(', ')}) — keep exactly one or add gitlab.token`,
-    };
-  }
-  return readGitlabProjectTokenFile(join(dir, names[0]!));
+  return { kind: 'none' };
 }
 
 /**
@@ -363,7 +517,8 @@ export function getGitLabConfig(
     warnOnce(`gitlab.config:${warning}`, warning);
   }
 
-  const root = cwd ? repoRoot(cwd) : undefined;
+  const roots = cwd ? tokenRoots(cwd) : [];
+  const root = roots[0];
   const tokenDir = clientTokenDir(profile);
   const remoteUrl = cwd ? originUrl(cwd) : null;
   const match = matchGitLabHost(remoteUrl, vars, path);
@@ -371,7 +526,7 @@ export function getGitLabConfig(
     if (match.kind === 'no-host-entry' && cwd && root) {
       const hostname = remoteHostname(remoteUrl);
       if (hostname) {
-        const projectToken = readGitlabProjectTokenWithoutLabel(root, profile);
+        const projectToken = readGitlabProjectTokenWithoutLabel(roots, profile);
         if (projectToken.kind === 'error') {
           logDebugEvent('gitlab.config.missing', { reason: projectToken.message });
           return { ok: false, message: projectToken.message };
@@ -395,7 +550,7 @@ export function getGitLabConfig(
 
   const entry = match.entry;
   if (root) {
-    const projectToken = readGitlabProjectToken(root, profile, entry.label);
+    const projectToken = readGitlabProjectToken(roots, profile, entry.label);
     if (projectToken.kind === 'error') {
       logDebugEvent('gitlab.config.missing', { reason: projectToken.message });
       return { ok: false, message: projectToken.message };

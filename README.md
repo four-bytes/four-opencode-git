@@ -536,6 +536,7 @@ Every forge tool resolves the backend through one shared resolver, in this order
 #### Per-repo token file
 
 A project access token per repository is read from the repo's worktree root (`git rev-parse --show-toplevel`).
+In a linked worktree (created with `git worktree add`) the main checkout's `.local/<client>` token is used when the worktree has none, with a worktree-local token winning.
 The client profile selects one fixed directory: `claude` → `.local/claude`,
 `opencode` → `.local/opencode` (default `opencode`). The MCP server takes `--client claude|opencode`;
 without the flag it reads `FOUR_GIT_CLIENT`, and an explicit flag wins. Only those two names are
