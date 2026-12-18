@@ -233,7 +233,9 @@ entries (`limit`) and the pagination caps, which are marked when they cut; never
   "Do not allow"), `fast-forward-only` (needs the project's fast-forward merge method);
   `delete_branch` maps to `should_remove_source_branch`; project settings map to clear errors
   (squash not allowed, rebase needed for fast-forward, threads must be resolved, pipelines
-  must succeed); `rebase: true` runs `PUT …/rebase` first when needed (only when asked)
+  must succeed); `rebase: true` runs `PUT …/rebase` first when needed (only when asked) and
+  waits for GitLab's async rebase (polls `include_rebase_in_progress=true`, up to ~60s),
+  reporting `merge_error` on failure
 - `forge_pr_close` — close a PR without merging, with an optional comment; GitLab → not
   supported yet
 - `forge_label_list` — labels normalized to `name  #color  description`

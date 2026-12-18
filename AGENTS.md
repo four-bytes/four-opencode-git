@@ -3,7 +3,7 @@
 ## Pointer
 - Meta-repo: `~/four-opencode-plugins/`
 - Repo: `four-bytes/four-opencode-git`
-- Package: `@four-bytes/four-opencode-git` v0.24.0
+- Package: `@four-bytes/four-opencode-git` v0.25.0
 - Build: `bun run build` → `dist/four-opencode-git.js`
 - Test: `bun test`
 
@@ -111,8 +111,11 @@ redirects). System notes are dropped; the discussion id is the thread handle.
 `squash`, `fast-forward-only`), maps `delete_branch` to `should_remove_source_branch` and
 project settings to clear errors (squash "Do not allow", rebase needed for fast-forward,
 threads must be resolved, pipelines must succeed). Same refusals as GitHub/Forgejo: MR not
-open, conflicts, open human threads. `rebase: true` runs `PUT …/rebase` only when asked.
-Helpers in `src/tools/gitlab-mr-merge.ts`.
+open, conflicts, open human threads. `rebase: true` runs `PUT …/rebase` only when asked,
+then polls `GET …/merge_requests/<iid>?include_rebase_in_progress=true` (default 2s
+interval, 60s timeout) until the async rebase finishes, names a non-empty `merge_error`
+and refuses on timeout; the context abort signal aborts polling. Helpers in
+`src/tools/gitlab-mr-merge.ts`.
 
 ### GitLab issue and label backend (#141)
 `forge_issue_create`, `forge_issue_get`, `forge_issue_comment_create`/`_list`, `issue_list` and the
