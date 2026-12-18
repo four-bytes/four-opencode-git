@@ -238,19 +238,19 @@ function realPath(path: string): string {
   }
 }
 
-/**
- * Whether `root` is the main checkout sharing `common`: its git dir and common
- * dir both resolve to `common`. Rejects linked worktrees (git dir differs) and
- * unrelated checkouts (e.g. a `core.worktree` hint pointing elsewhere), so
- * token lookup never reads another checkout's `.local/`.
- */
-/** Whether `root` belongs to the repository with common dir `common`. */
+/** Whether `root` shares the repository's common dir `common`. */
 function isWorktreeOfCommon(root: string, common: string): boolean {
   const expected = realPath(common);
   const commonDir = revParse(root, '--git-common-dir');
   return !!commonDir && realPath(resolve(root, commonDir)) === expected;
 }
 
+/**
+ * Whether `root` is the main checkout sharing `common`: its git dir and common
+ * dir both resolve to `common`. Rejects linked worktrees (git dir differs) and
+ * unrelated checkouts (e.g. a `core.worktree` hint pointing elsewhere), so
+ * token lookup never reads another checkout's `.local/`.
+ */
 function isMainCheckoutFor(root: string, common: string): boolean {
   if (!isWorktreeOfCommon(root, common)) return false;
   const gitDir = revParse(root, '--git-dir');
