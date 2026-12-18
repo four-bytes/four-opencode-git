@@ -1,6 +1,6 @@
 # HISTORY — four-opencode-git
 
-## 0.24.1 — gh_bot_review reads cubic-dev-ai inline review threads (#161)
+## 0.27.2 — gh_bot_review reads cubic-dev-ai inline review threads (#161)
 - `gh_bot_review` now reads cubic-dev-ai inline findings from GraphQL review threads
   (`fetchGhThreadData` + `mapGhThreads`) instead of only REST reviews/issue comments, so open
   inline cubic findings no longer collapse to `No bot findings`. Resolved threads are skipped
@@ -14,6 +14,81 @@
   noise). GraphQL failures surface as `Error: ...` through the existing catch.
 - Tests cover a recorded cubic inline comment fixture, the open/resolved/non-cubic thread
   collector, and P3 XML severity.
+
+## 0.27.1 — Cleanup keeps no local branch after a GitLab rebase-merge (#164)
+- `MergedHead` now carries the optional `sourceBranch` where each backend exposes
+  it (GitLab `mr.source_branch`, GitHub `headRefName`, Forgejo `head.label` with
+  `head.ref` fallback; fork
+  filtering and exact head-sha matching are unchanged).
+- `git_branch delete` and `git_post_merge_cleanup` fall back when no merged PR/MR
+  has exactly the branch tip: a same-repository merged PR/MR naming the same source
+  branch counts only when the tip is a real commit, `git merge-base <tip> <target>`
+  succeeds against the default branch (`refs/remotes/<remote>/<default>` if present,
+  else `refs/heads/<default>`), the branch's changed files are non-empty, and
+  `git diff --quiet <tip> <target> -- <changed files>` exits 0. Any mismatch or git
+  failure keeps the branch. `remote:true` applies the same verified fallback before
+  deleting on the forge and keeps the existing not-merged refusal otherwise; the local
+  branch can already be deleted before a later remote verification or fetch refuses, so
+  a `remote:true` refusal can leave a partial deletion (remote branch kept).
+- Tests cover a fake GitLab rebase-merged MR with a changed head sha (local delete,
+  remote delete, mismatch/empty/no-source-branch keeps) and a full
+  `git_post_merge_cleanup` fast-forward-and-delete run.
+
+## 0.27.0 — GitLab async rebase polling in forge_pr_merge (#163)
+- `forge_pr_merge` with `rebase: true` on GitLab now waits for GitLab's asynchronous
+  rebase after `PUT …/rebase`: it polls
+  `GET projects/<enc>/merge_requests/<iid>?include_rebase_in_progress=true` (default
+  ~2s interval, ~60s timeout) until `rebase_in_progress` is false, reports a non-empty
+  `merge_error` and never merges in that case, and returns a clear timeout refusal.
+  Older GitLab without `rebase_in_progress` counts as finished immediately.
+- After the rebase finishes it re-reads the MR (latest sha/status), re-runs the pre-merge
+  refusal and `gitlabNeedsRebase`, then merges as before.
+- The tool context abort signal (`abort`/`signal`) is threaded through `gitlabApi` and
+  the abortable poll sleep; abort returns a clear "merge aborted — not merged" line.
+  `mergeGitlabMr` accepts optional `{ rebasePollMs, rebaseTimeoutMs, signal }` for tests.
+- Tests cover async in-progress → finished polling (new sha merged), timeout, and
+  `merge_error` refusal against a fake GitLab; `forge_pr_merge` description updated.
+
+## 0.26.0 — GitLab issue close/reopen + CI pipelines, logs and retry (#156)
+- `forge_issue_close` supports GitLab: `PUT projects/<enc>/issues/<iid>` with `state_event: close`
+  or `reopen` (`reopen: true`, GitLab only; other forges return a not-supported line). The optional
+  comment is posted first; a failed comment leaves the state unchanged; `not_planned` is a plain close.
+- `forge_ci_runs` lists GitLab pipelines (`&ref=`, or an MR's via `pr`), maps final states to
+  `completed`, sorts newest first and caps at 5 pages of 100. `forge_ci_log` reads pipeline detail,
+  jobs (`stage: name`, 10 pages of 100) and traces via `gitlabApiText` (404 prints the no-log line).
+- New `forge_ci_retry` (GitLab only, mutating/`--allow-write`) POSTs `projects/<enc>/jobs/<job>/retry`
+  and prints the new job id/name/status/url.
+- Counts: 48 default (19 read-only, 29 withheld), 74 legacy (31 read-only, 43 withheld).
+
+## 0.25.1 — Per-repo GitLab token from a linked worktree (#157)
+- `src/lib/gitlab-utils.ts` resolves the main worktree root via
+  `git rev-parse --git-common-dir` (its parent, relative output resolved against `cwd`,
+  failure/empty falls back to `cwd`). When `<worktree-root>/.local/<client>/gitlab*.token`
+  is absent, `getGitLabConfig`, `hasGitlabProjectTokenFile` and `listGitlabProjectTokenFiles`
+  fall back to the main checkout's `.local/<client>`; a worktree-local token still wins,
+  the mode-600 check applies to the main file too and the error names the actual file.
+- Tests in `tests/gitlab-project-token.test.ts` cover a linked worktree reading the main
+  checkout token, mode-644 refusal naming the main file and worktree-local precedence.
+
+## 0.25.0 — GitLab award emoji and pr-agent wait (#158)
+- `forge_reaction_list` on GitLab lists award emoji from the MR endpoint
+  (`GET projects/<enc>/merge_requests/<iid>/award_emoji`, 404 falls back to
+  `issues/<iid>/award_emoji`), paged (`per_page=100`, bounded) via a reusable
+  `gitlabApiPaged` helper in `src/lib/gitlab-utils.ts`. Output groups by emoji name
+  in first-occurrence order with users (`name ×N — @user…`) and a total line.
+  GitLab `forge_reaction_add` stays unsupported.
+- New `forge_pr_wait_review` polls a GitLab MR every `interval_s` (default 60) until
+  pr-agent finishes or `timeout_s` (default 1800): MR head sha, paged status award emoji
+  (`eyes` running, `white_check_mark` clean, `warning` findings, `heavy_minus_sign`
+  skipped, `x` failed; optional case-insensitive `bot_user`) and paged review notes
+  (`last_run.head_sha` must match; skipped/failed return immediately). One compact line:
+  status, short head sha, active/resolved findings, `security concerns=yes|no` — never the
+  review body. Timeout/abort return the last seen state; abort wakes the sleep and is passed
+  to `gitlabApi`. GitHub/Forgejo return `not supported yet`.
+- Pure helpers in `src/lib/pr-agent-review.ts`; tests in
+  `tests/gitlab-pr-wait-review.test.ts` and `tests/forge-reaction.test.ts` cover paging,
+  MR→issue fallback, stale head, failed/skipped, timeout and abort against a fake GitLab.
+  Tool counts: 48 default (20 read-only) / 74 legacy (32 read-only).
 
 ## 0.24.0 — GitLab merge permission on protected branches (#154)
 - `forge_pr_merge` on GitLab now reads the target branch protection

@@ -23,7 +23,7 @@ const NAME = 'git_post_merge_cleanup';
 
 export const gitPostMergeCleanupTool = tool({
   description:
-    'After a PR/MR is merged: fetch --prune, switch to the default branch, fast-forward it to the remote, delete the merged branch. One line of output. The branch is deleted with the git_branch rules: merged by ancestry, or a merged PR/MR with exactly its head (squash merges); otherwise it is kept and reported. remote:true also deletes it on the forge. Refuses uncommitted changes to tracked files, an unfinished merge/rebase, a default/protected branch and a default branch checked out in another worktree; never resets or forces.',
+    'After a PR/MR is merged: fetch --prune, switch to the default branch, fast-forward it to the remote, delete the merged branch. One line of output. The branch is deleted with the git_branch rules: merged by ancestry, a merged PR/MR with exactly its head (squash merges), or a verified source-branch/content match for a rebase merge whose head sha changed; otherwise it is kept and reported. remote:true also deletes it on the forge. Refuses uncommitted changes to tracked files, an unfinished merge/rebase, a default/protected branch and a default branch checked out in another worktree; never resets or forces.',
   args: {
     branch: tool.schema.string().optional().describe('Merged branch to clean up (default: the current branch)'),
     remote_name: tool.schema.string().optional().describe('Remote (default origin)'),

@@ -57,6 +57,7 @@ import { forgePrReplyThreadTool } from './tools/forge-pr-reply-thread';
 import { forgePrReviewTool } from './tools/forge-pr-review';
 import { forgePrMergeTool } from './tools/forge-pr-merge';
 import { forgePrCloseTool } from './tools/forge-pr-close';
+import { forgePrWaitReviewTool } from './tools/forge-pr-wait-review';
 import { forgeLabelListTool } from './tools/forge-label-list';
 import { forgeLabelCreateTool } from './tools/forge-label-create';
 import { forgeLabelApplyTool } from './tools/forge-label-apply';
@@ -66,6 +67,7 @@ import { forgeReactionListTool } from './tools/forge-reaction-list';
 import { forgeWorkflowDispatchTool } from './tools/forge-workflow-dispatch';
 import { forgeCiRunsTool } from './tools/forge-ci-runs';
 import { forgeCiLogTool } from './tools/forge-ci-log';
+import { forgeCiRetryTool } from './tools/forge-ci-retry';
 import { forgeMilestoneListTool } from './tools/forge-milestone-list';
 import { forgeMilestoneCreateTool } from './tools/forge-milestone-create';
 import { forgeMilestoneEditTool } from './tools/forge-milestone-edit';
@@ -126,6 +128,7 @@ export function buildToolMap(legacyEnabled: boolean): Record<string, ToolDefinit
     forge_pr_review: forgePrReviewTool,
     forge_pr_merge: forgePrMergeTool,
     forge_pr_close: forgePrCloseTool,
+    forge_pr_wait_review: forgePrWaitReviewTool,
     forge_label_list: forgeLabelListTool,
     forge_label_create: forgeLabelCreateTool,
     forge_label_apply: forgeLabelApplyTool,
@@ -135,6 +138,7 @@ export function buildToolMap(legacyEnabled: boolean): Record<string, ToolDefinit
     forge_workflow_dispatch: forgeWorkflowDispatchTool,
     forge_ci_runs: forgeCiRunsTool,
     forge_ci_log: forgeCiLogTool,
+    forge_ci_retry: forgeCiRetryTool,
     forge_milestone_list: forgeMilestoneListTool,
     forge_milestone_create: forgeMilestoneCreateTool,
     forge_milestone_edit: forgeMilestoneEditTool,

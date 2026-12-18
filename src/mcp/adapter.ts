@@ -210,6 +210,7 @@ const MUTATING_TOOLS = [
   'forge_milestone_create', // POST /repos/{repo}/milestones
   'forge_milestone_edit', // PATCH /repos/{repo}/milestones/{id}
   'forge_workflow_dispatch', // POST /actions/workflows/{file}/dispatches — starts a CI run
+  'forge_ci_retry', // POST projects/<enc>/jobs/<job>/retry — starts a new CI job attempt
   // provider-specific, always on
   'gh_pr_comment', // gh api --method POST /issues/{pr}/comments
   'forgejo_repo_create', // POST /user/repos | /orgs/{org}/repos
@@ -250,6 +251,7 @@ const READ_ONLY_TOOLS = [
   'forge_pr_comments',
   'forge_pr_threads', // GraphQL reviewThreads query only (read)
   'forge_pr_review',
+  'forge_pr_wait_review', // GET MR, award emoji and notes (polling read)
   'forge_label_list',
   'forge_reaction_list',
   'forge_ci_runs', // GET actions/runs (Forgejo: + actions/tasks fallback)
