@@ -7,6 +7,7 @@ import {
   parseCubicDev,
   parseCubicInlineFinding,
   collectCubicInlineFindings,
+  cubicThreadTruncationFinding,
   parseDependabot,
   parseBotContent,
   type BotFinding,
@@ -337,6 +338,18 @@ describe('parseCubicInlineFinding', () => {
 });
 
 describe('collectCubicInlineFindings', () => {
+  it('preserves an unknown line as null and location without :0', () => {
+    const threads: GhReviewThreadView[] = [
+      fakeThread({ id: 'PRRT_null_line', line: null }),
+    ];
+
+    const findings = collectCubicInlineFindings(threads);
+
+    expect(findings).toHaveLength(1);
+    expect(findings[0]!.line).toBeNull();
+    expect(findings[0]!.location).toBe('src/tools/example.ts');
+  });
+
   it('returns only open cubic-dev-ai threads', () => {
     const threads: GhReviewThreadView[] = [
       fakeThread({ id: 'PRRT_open' }),
@@ -350,6 +363,29 @@ describe('collectCubicInlineFindings', () => {
     expect(findings[0]!.threadId).toBe('PRRT_open');
     expect(findings[0]!.location).toBe('src/tools/example.ts:12');
     expect(findings[0]!.severity).toBe('P3');
+  });
+});
+
+describe('cubicThreadTruncationFinding', () => {
+  it('reports a meta finding when threads were truncated', () => {
+    const meta = cubicThreadTruncationFinding(100, 143);
+
+    expect(meta).toEqual({
+      bot: 'cubic-dev-ai',
+      type: 'meta',
+      severity: 'info',
+      file: '',
+      line: null,
+      description: 'cubic review threads truncated: first 100 of 143 read',
+      suggestion: '',
+      actionable: false,
+      location: '',
+    });
+  });
+
+  it('returns null when all threads were read', () => {
+    expect(cubicThreadTruncationFinding(15, 15)).toBeNull();
+    expect(cubicThreadTruncationFinding(15, 10)).toBeNull();
   });
 });
 

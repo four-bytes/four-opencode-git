@@ -15,7 +15,7 @@ export interface BotFinding {
   type: string;
   severity: string;
   file: string;
-  line: number;
+  line: number | null;
   description: string;
   suggestion: string;
   actionable: boolean;
@@ -183,7 +183,7 @@ export function parseCubicDev(body: string): BotFinding[] {
 export function parseCubicInlineFinding(
   body: string,
   file: string,
-  line: number,
+  line: number | null,
   threadId?: string
 ): BotFinding {
   const severityMatch = body.match(/^P([123]):[^\S\r\n]*(.*)$/m);
@@ -234,7 +234,7 @@ export function parseCubicInlineFinding(
     ...(confidence !== undefined ? { confidence } : {}),
     hasSuggestion,
     ...(threadId !== undefined ? { threadId } : {}),
-    location: `${file}:${line}`,
+    location: line == null ? file : `${file}:${line}`,
   };
 }
 
@@ -249,9 +249,31 @@ export function collectCubicInlineFindings(threads: readonly GhReviewThreadView[
     if (!thread.author.includes('cubic-dev-ai')) continue;
     const first = thread.comments[0];
     if (!first) continue;
-    findings.push(parseCubicInlineFinding(first.body, thread.path, thread.line ?? 0, thread.id));
+    findings.push(parseCubicInlineFinding(first.body, thread.path, thread.line, thread.id));
   }
   return findings;
+}
+
+/**
+ * Pure: explicit truncation marker when GraphQL returned only the first 100
+ * review threads, so the tool never silently reports a complete finding list.
+ */
+export function cubicThreadTruncationFinding(
+  read: number,
+  total: number
+): BotFinding | null {
+  if (!Number.isFinite(total) || total <= read) return null;
+  return {
+    bot: 'cubic-dev-ai',
+    type: 'meta',
+    severity: 'info',
+    file: '',
+    line: null,
+    description: `cubic review threads truncated: first ${read} of ${total} read`,
+    suggestion: '',
+    actionable: false,
+    location: '',
+  };
 }
 
 export function parseDependabot(body: string): BotFinding[] {
@@ -367,6 +389,12 @@ export const ghBotReviewTool = tool({
         const { pullRequest } = await fetchGhThreadData(resolvedRepo, pr, cwd);
         const threads = mapGhThreads(pullRequest?.reviewThreads?.nodes);
         findings.push(...collectCubicInlineFindings(threads));
+        const total = pullRequest?.reviewThreads?.totalCount;
+        const truncation = cubicThreadTruncationFinding(
+          threads.length,
+          typeof total === 'number' ? total : threads.length
+        );
+        if (truncation) findings.push(truncation);
       }
 
       const allItems = [
@@ -389,7 +417,9 @@ export const ghBotReviewTool = tool({
 
       const output = findings.map((finding) => ({
         ...finding,
-        location: finding.location ?? `${finding.file}:${finding.line}`,
+        location:
+          finding.location ??
+          (finding.line == null ? finding.file : `${finding.file}:${finding.line}`),
       }));
 
       logDebugEvent('gh_bot_review.done', { pr, findings: output.length });
