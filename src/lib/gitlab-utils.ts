@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2025-2026 Four Bytes
 
-import { readdirSync, readFileSync, statSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
 import { clientTokenDir, resolveClientProfile, type ClientProfile } from './client-profile';
 import { logDebugEvent } from './debug-logger';
 import { originUrl, parseConfiguredHost, remoteHostname } from './forge-hosts';
@@ -211,13 +211,8 @@ function repoRoot(cwd: string): string {
   return cwd;
 }
 
-/**
- * Main worktree root for `cwd`: the parent of git's common directory
- * (`git rev-parse --git-common-dir`, resolved against `cwd` when relative).
- * In a linked worktree that is the main checkout, where gitignored `.local/`
- * token files live; git failure or empty output falls back to `cwd`.
- */
-function mainWorktreeRoot(cwd: string): string {
+/** Absolute git common directory for `cwd`, or null when git cannot answer. */
+function gitCommonDir(cwd: string): string | null {
   try {
     const result = Bun.spawnSync(['git', 'rev-parse', '--git-common-dir'], {
       cwd,
@@ -226,11 +221,73 @@ function mainWorktreeRoot(cwd: string): string {
     });
     if (result.exitCode === 0) {
       const common = result.stdout.toString().trim();
-      if (common) return dirname(resolve(cwd, common));
+      if (common) return resolve(cwd, common);
     }
   } catch {
-    // Fall back to the directory itself.
+    // No common directory available.
   }
+  return null;
+}
+
+/**
+ * Main worktree root for `cwd`: the first `worktree <path>` entry from
+ * `git worktree list --porcelain` (main checkout first; bare blocks skipped;
+ * a relocated git dir misreported as main is skipped too). With
+ * `git init --separate-git-dir` git only records the main checkout in
+ * `core.worktree` or the `<common>/gitdir` backlink (`git worktree repair`),
+ * so those are checked before relying on the common dir's parent. Falls back
+ * to the parent of `--git-common-dir`, then `cwd`. In a linked worktree it is
+ * the main checkout, where gitignored `.local/` token files live.
+ */
+function mainWorktreeRoot(cwd: string): string {
+  const common = gitCommonDir(cwd);
+
+  if (common) {
+    try {
+      const config = Bun.spawnSync(
+        ['git', `--git-dir=${common}`, 'config', '--get', 'core.worktree'],
+        { cwd, stdout: 'pipe', stderr: 'pipe' }
+      );
+      if (config.exitCode === 0) {
+        const value = config.stdout.toString().trim();
+        const root = value ? resolve(common, value) : '';
+        if (root && existsSync(join(root, '.git'))) return root;
+      }
+    } catch {
+      // No usable core.worktree hint.
+    }
+    try {
+      const raw = readFileSync(join(common, 'gitdir'), 'utf-8').trim();
+      if (raw) {
+        const target = resolve(common, raw);
+        const root = basename(target) === '.git' ? dirname(target) : target;
+        if (existsSync(join(root, '.git'))) return root;
+      }
+    } catch {
+      // No backlink file.
+    }
+  }
+
+  try {
+    const result = Bun.spawnSync(['git', 'worktree', 'list', '--porcelain'], {
+      cwd,
+      stdout: 'pipe',
+      stderr: 'pipe',
+    });
+    if (result.exitCode === 0) {
+      for (const block of result.stdout.toString().split(/\r?\n\r?\n/)) {
+        const lines = block.split(/\r?\n/);
+        const entry = lines.find((line) => line.startsWith('worktree '));
+        if (!entry) continue;
+        if (lines.some((line) => line.trim() === 'bare')) continue;
+        const path = entry.slice('worktree '.length).trim();
+        if (path && resolve(cwd, path) !== common) return path;
+      }
+    }
+  } catch {
+    // Fall through to --git-common-dir.
+  }
+  if (common) return dirname(common);
   return cwd;
 }
 

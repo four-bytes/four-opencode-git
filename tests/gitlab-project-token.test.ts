@@ -62,6 +62,35 @@ function repoWithOriginAndWorktree(url: string): { main: string; worktree: strin
   return { main, worktree };
 }
 
+function repoWithSeparateGitDir(url: string): { main: string; worktree: string } {
+  const main = mkdtempSync(join(tmpdir(), 'gl-projtoken-sep-'));
+  const gitDir = join(mkdtempSync(join(tmpdir(), 'gl-projtoken-gitdir-')), 'repo.git');
+  Bun.spawnSync(['git', 'init', '-q', `--separate-git-dir=${gitDir}`], { cwd: main });
+  Bun.spawnSync(['git', 'remote', 'add', 'origin', url], { cwd: main });
+  Bun.spawnSync(
+    [
+      'git',
+      '-c',
+      'user.name=Test',
+      '-c',
+      'user.email=test@example.com',
+      '-c',
+      'commit.gpgsign=false',
+      'commit',
+      '--allow-empty',
+      '-q',
+      '-m',
+      'init',
+    ],
+    { cwd: main }
+  );
+  const worktree = join(mkdtempSync(join(tmpdir(), 'gl-projtoken-wt-')), 'linked');
+  Bun.spawnSync(['git', 'worktree', 'add', '-q', worktree], { cwd: main });
+  // Records the main checkout backlink git otherwise loses with a separate git dir.
+  Bun.spawnSync(['git', 'worktree', 'repair'], { cwd: main });
+  return { main, worktree };
+}
+
 function writeTokenFile(
   repo: string,
   token: string,
@@ -320,6 +349,20 @@ describe('per-repo GitLab token file from a linked worktree (#157)', () => {
     expect(getGitLabConfig(worktree, { XDG_CONFIG_HOME: xdg })).toEqual({
       ok: true,
       config: { token: 'glpat-worktree-wins', host: HOST },
+    });
+    expect(listGitlabProjectTokenFiles(worktree)).toEqual(['gitlab-scale.token']);
+    expect(hasGitlabProjectTokenFile(worktree)).toBe(true);
+  });
+
+  it('finds the main checkout token with --separate-git-dir', () => {
+    const xdg = secretsFile('GITLAB_HOST_SCALE=gitlab.scale.sc\n');
+    const { main, worktree } = repoWithSeparateGitDir(REMOTE_B);
+    const token = 'glpat-separate-git-dir-secret';
+    writeTokenFile(main, token);
+
+    expect(getGitLabConfig(worktree, { XDG_CONFIG_HOME: xdg })).toEqual({
+      ok: true,
+      config: { token, host: HOST },
     });
   });
 });
