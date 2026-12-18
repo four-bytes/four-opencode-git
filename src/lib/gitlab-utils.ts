@@ -730,3 +730,75 @@ export async function gitlabApi(
     };
   }
 }
+
+export interface GitLabPagedOptions {
+  perPage?: number;
+  maxPages?: number;
+  signal?: AbortSignal;
+}
+
+export interface GitLabPagedResult {
+  ok: boolean;
+  status: number;
+  items: any[];
+  pages: number;
+  truncated: boolean;
+  error?: string;
+}
+
+/**
+ * GET all pages of a list endpoint (`per_page`, `page`), bounded by `maxPages`.
+ * Works for paths with or without an existing query string; every call goes
+ * through `gitlabApi` (no redirects, host-bound token).
+ */
+export async function gitlabApiPaged(
+  path: string,
+  config: GitLabConfig,
+  opts: GitLabPagedOptions = {}
+): Promise<GitLabPagedResult> {
+  const rawPerPage = opts.perPage;
+  const perPage =
+    typeof rawPerPage === 'number' && Number.isFinite(rawPerPage)
+      ? Math.min(100, Math.max(1, Math.floor(rawPerPage)))
+      : 100;
+  const rawMaxPages = opts.maxPages;
+  const maxPages =
+    typeof rawMaxPages === 'number' && Number.isFinite(rawMaxPages)
+      ? Math.max(1, Math.floor(rawMaxPages))
+      : 10;
+  const items: any[] = [];
+  let lastStatus = 200;
+  for (let page = 1; page <= maxPages; page++) {
+    const sep = path.includes('?') ? '&' : '?';
+    const result = await gitlabApi(`${path}${sep}per_page=${perPage}&page=${page}`, config, {
+      signal: opts.signal,
+    });
+    if (!result.ok) {
+      return {
+        ok: false,
+        status: result.status,
+        items,
+        pages: page,
+        truncated: false,
+        error: result.error,
+      };
+    }
+    if (!Array.isArray(result.data)) {
+      return {
+        ok: false,
+        status: result.status,
+        items,
+        pages: page,
+        truncated: false,
+        error: `GitLab returned no list (page ${page}) — check GITLAB_HOST`,
+      };
+    }
+    lastStatus = result.status;
+    const pageItems = result.data;
+    items.push(...pageItems);
+    if (pageItems.length < perPage) {
+      return { ok: true, status: result.status, items, pages: page, truncated: false };
+    }
+  }
+  return { ok: true, status: lastStatus, items, pages: maxPages, truncated: true };
+}

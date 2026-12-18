@@ -1,6 +1,6 @@
 # HISTORY — four-opencode-git
 
-## 0.24.1 — Per-repo GitLab token from a linked worktree (#157)
+## 0.25.1 — Per-repo GitLab token from a linked worktree (#157)
 - `src/lib/gitlab-utils.ts` resolves the main worktree root via
   `git rev-parse --git-common-dir` (its parent, relative output resolved against `cwd`,
   failure/empty falls back to `cwd`). When `<worktree-root>/.local/<client>/gitlab*.token`
@@ -9,6 +9,26 @@
   the mode-600 check applies to the main file too and the error names the actual file.
 - Tests in `tests/gitlab-project-token.test.ts` cover a linked worktree reading the main
   checkout token, mode-644 refusal naming the main file and worktree-local precedence.
+
+## 0.25.0 — GitLab award emoji and pr-agent wait (#158)
+- `forge_reaction_list` on GitLab lists award emoji from the MR endpoint
+  (`GET projects/<enc>/merge_requests/<iid>/award_emoji`, 404 falls back to
+  `issues/<iid>/award_emoji`), paged (`per_page=100`, bounded) via a reusable
+  `gitlabApiPaged` helper in `src/lib/gitlab-utils.ts`. Output groups by emoji name
+  in first-occurrence order with users (`name ×N — @user…`) and a total line.
+  GitLab `forge_reaction_add` stays unsupported.
+- New `forge_pr_wait_review` polls a GitLab MR every `interval_s` (default 60) until
+  pr-agent finishes or `timeout_s` (default 1800): MR head sha, paged status award emoji
+  (`eyes` running, `white_check_mark` clean, `warning` findings, `heavy_minus_sign`
+  skipped, `x` failed; optional case-insensitive `bot_user`) and paged review notes
+  (`last_run.head_sha` must match; skipped/failed return immediately). One compact line:
+  status, short head sha, active/resolved findings, `security concerns=yes|no` — never the
+  review body. Timeout/abort return the last seen state; abort wakes the sleep and is passed
+  to `gitlabApi`. GitHub/Forgejo return `not supported yet`.
+- Pure helpers in `src/lib/pr-agent-review.ts`; tests in
+  `tests/gitlab-pr-wait-review.test.ts` and `tests/forge-reaction.test.ts` cover paging,
+  MR→issue fallback, stale head, failed/skipped, timeout and abort against a fake GitLab.
+  Tool counts: 48 default (20 read-only) / 74 legacy (32 read-only).
 
 ## 0.24.0 — GitLab merge permission on protected branches (#154)
 - `forge_pr_merge` on GitLab now reads the target branch protection

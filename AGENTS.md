@@ -3,11 +3,11 @@
 ## Pointer
 - Meta-repo: `~/four-opencode-plugins/`
 - Repo: `four-bytes/four-opencode-git`
-- Package: `@four-bytes/four-opencode-git` v0.24.1
+- Package: `@four-bytes/four-opencode-git` v0.25.1
 - Build: `bun run build` → `dist/four-opencode-git.js`
 - Test: `bun test`
 
-## Tool Stack (47 default · 73 with the legacy profile)
+## Tool Stack (48 default · 74 with the legacy profile)
 **`forge_*` replaces the DUPLICATE provider-specific tools** — only `gh_*`/`gitlab_*`/`forgejo_*` tools that duplicate `forge_*`/`issue_list` are registered with `FOUR_GIT_LEGACY_TOOLS=1` (default off). Provider-only tools with no `forge_*` equivalent (`gh_bot_review`, `gh_release_info`, `gh_pr_comment`, `forgejo_repo_list`, `forgejo_repo_create`, `forgejo_repo_archive`, `gitlab_mr_comment`) stay always on.
 ### forge_workflow_dispatch — start a CI run
 `POST /repos/{repo}/actions/workflows/{file}/dispatches` with `{ref, inputs}` (Forgejo API, GitHub via
@@ -114,6 +114,16 @@ threads must be resolved, pipelines must succeed). Same refusals as GitHub/Forge
 open, conflicts, open human threads. `rebase: true` runs `PUT …/rebase` only when asked.
 Helpers in `src/tools/gitlab-mr-merge.ts`.
 
+### forge_pr_wait_review + GitLab award emoji (#158)
+`forge_reaction_list` on GitLab reads MR award emoji (`merge_requests/<iid>/award_emoji`,
+404 fallback `issues/<iid>/award_emoji`) through `gitlabApiPaged` in
+`src/lib/gitlab-utils.ts` (per_page=100, bounded pages) and groups by emoji name with
+users. `forge_pr_wait_review` (`src/tools/forge-pr-wait-review.ts`) polls a GitLab MR
+every `interval_s` (default 60) until done or `timeout_s` (default 1800): head sha, paged
+status award emoji, paged review notes (`pr-agent` state marker, `last_run.head_sha`
+match); optional `bot_user`. Abortable; returns one compact line without the review body.
+GitHub/Forgejo → `not supported yet`. Pure helpers in `src/lib/pr-agent-review.ts`.
+
 ### GitLab issue and label backend (#141)
 `forge_issue_create`, `forge_issue_get`, `forge_issue_comment_create`/`_list`, `issue_list` and the
 `forge_label_*` tools work on GitLab, including self-hosted hosts (`gitlab.scale.sc`), reusing the
@@ -145,9 +155,9 @@ Per-repo token lookup falls back from a linked worktree root to the main checkou
 - `forgejo_repo_archive` — set/clear `archived` on `owner/repo` (default: origin repo)
 
 ## Architecture
-- Entry: `src/four-opencode-git.ts` — registers all 47 tools (73 with `FOUR_GIT_LEGACY_TOOLS=1`)
+- Entry: `src/four-opencode-git.ts` — registers all 48 tools (74 with `FOUR_GIT_LEGACY_TOOLS=1`)
 - Tools: `src/tools/` — one file per tool; analysis tools export execute fns used by git_analyze dispatcher
-- Lib: `src/lib/` — git-utils.ts, gh-utils.ts, gh-reviews.ts, gitlab-utils.ts, forgejo-utils.ts, forge-hosts.ts, forgejo-reviews.ts, secrets.ts, plugin-log.ts, debug-logger.ts, diff-parse.ts
+- Lib: `src/lib/` — git-utils.ts, gh-utils.ts, gh-reviews.ts, gitlab-utils.ts, forgejo-utils.ts, forge-hosts.ts, forgejo-reviews.ts, secrets.ts, plugin-log.ts, debug-logger.ts, diff-parse.ts, pr-agent-review.ts
 - Tests: `tests/` — bun-native
 
 ## Dependencies

@@ -6,7 +6,10 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { forgeReactionAddTool } from '../src/tools/forge-reaction-add';
-import { forgeReactionListTool, formatReactionList } from '../src/tools/forge-reaction-list';
+import {
+  formatGitlabReactionList,
+  formatReactionList,
+} from '../src/tools/forge-reaction-list';
 
 const ctx = { directory: '/tmp' };
 
@@ -39,9 +42,25 @@ describe('forge_reaction_add', () => {
 });
 
 describe('forge_reaction_list', () => {
-  it('refuses GitLab with a clear not-supported message', async () => {
-    const output = await forgeReactionListTool.execute({ issue: 1, backend: 'gitlab', repo: 'g/p' }, ctx as any);
-    expect(output).toContain('not supported');
+  it('groups GitLab award emoji by name with users', () => {
+    const output = formatGitlabReactionList(
+      [
+        { name: 'eyes', user: { username: 'bot' } },
+        { name: 'white_check_mark', user: { username: 'alice' } },
+        { name: 'white_check_mark', user: { username: 'bob' } },
+      ],
+      12
+    );
+    expect(output).toBe(
+      'REACTIONS — MR !12 [gitlab]\n  eyes ×1 — @bot\n  white_check_mark ×2 — @alice, @bob\n  (total 3)'
+    );
+    expect(formatGitlabReactionList([], 12)).toBe('REACTIONS — MR !12 [gitlab] — none');
+    expect(formatGitlabReactionList([], 12, 'gitlab', 'issue')).toBe(
+      'REACTIONS — issue #12 [gitlab] — none'
+    );
+    expect(
+      formatGitlabReactionList([{ name: 'eyes', user: { username: 'bot' } }], 12, 'gitlab', 'mr', true)
+    ).toBe('REACTIONS — MR !12 [gitlab]\n  eyes ×1 — @bot\n  (total 1, truncated)');
   });
 });
 
