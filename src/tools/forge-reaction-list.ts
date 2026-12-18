@@ -6,6 +6,7 @@ import { resolveForgeContext, type Backend } from '../lib/forge-resolver';
 import { runGh } from '../lib/gh-utils';
 import { forgejoApi, getForgejoConfig } from '../lib/forgejo-utils';
 import { logDebugEvent } from '../lib/debug-logger';
+import { getGitLabConfig, gitlabApiPaged } from '../lib/gitlab-utils';
 
 /**
  * Format a reaction array as counts, in first-occurrence order:
@@ -29,6 +30,52 @@ export function formatReactionList(raw: unknown, issue: number, backend: string)
 
   const summary = [...counts.entries()].map(([content, count]) => `${content} ×${count}`).join('   ');
   return [header, `  ${summary}`, `  (total ${all.length})`].join('\n');
+}
+
+/**
+ * Format GitLab award emoji grouped by emoji name in first-occurrence order:
+ *
+ *   REACTIONS — #12 [gitlab]
+ *     eyes ×1 — @bot
+ *     white_check_mark ×2 — @alice, @bob
+ *     (total 3)
+ *
+ * Pure — exported for testing.
+ */
+export function formatGitlabReactionList(raw: unknown, issue: number, backend = 'gitlab'): string {
+  const header = `REACTIONS — #${issue} [${backend}]`;
+  const all = Array.isArray(raw) ? raw : [];
+  if (all.length === 0) return `${header} — none`;
+
+  const groups = new Map<string, { count: number; users: string[] }>();
+  for (const reaction of all) {
+    const name = typeof (reaction as any)?.name === 'string' ? (reaction as any).name : 'unknown';
+    const user =
+      typeof (reaction as any)?.user?.username === 'string' ? (reaction as any).user.username : 'unknown';
+    const group = groups.get(name) ?? { count: 0, users: [] };
+    group.count++;
+    if (!group.users.includes(user)) group.users.push(user);
+    groups.set(name, group);
+  }
+
+  const lines = [...groups.entries()].map(
+    ([name, group]) =>
+      `  ${name} ×${group.count} — ${group.users.map((user) => `@${user}`).join(', ')}`
+  );
+  return [header, ...lines, `  (total ${all.length})`].join('\n');
+}
+
+/** List GitLab award emoji on an MR (404 → issue endpoint), paged and bounded. */
+async function listGitlabReactions(project: string, issueNum: number, cwd: string): Promise<string> {
+  const cfg = getGitLabConfig(cwd);
+  if (!cfg.ok) return cfg.message;
+  const base = `projects/${project}`;
+  let result = await gitlabApiPaged(`${base}/merge_requests/${issueNum}/award_emoji`, cfg.config);
+  if (!result.ok && result.status === 404) {
+    result = await gitlabApiPaged(`${base}/issues/${issueNum}/award_emoji`, cfg.config);
+  }
+  if (!result.ok) return `Error reading reactions on #${issueNum}: ${result.error}`;
+  return formatGitlabReactionList(result.items, issueNum, 'gitlab');
 }
 
 /** List reactions on a GitHub issue/PR (repo already resolved). */
@@ -60,7 +107,7 @@ async function listForgejoReactions(repo: string, issueNum: number, cwd: string)
 
 export const forgeReactionListTool = tool({
   description:
-    'List the reactions on an issue or PR of the current repo regardless of forge. Detects GitHub/Forgejo from the origin remote (override with `backend`). Counts per content: `+1 |-1 |laugh |confused |heart |hooray |rocket |eyes`. GitLab award emoji are not supported yet.',
+    'List the reactions on an issue or PR of the current repo regardless of forge. Detects GitHub/Forgejo/GitLab from the origin remote (override with `backend`). GitHub/Forgejo counts per content: `+1 |-1 |laugh |confused |heart |hooray |rocket |eyes`. GitLab lists award emoji (MR endpoint, 404 falls back to the issue endpoint), paged, grouped by emoji name with @user lists and a total line.',
   args: {
     issue: tool.schema.number().describe('Issue or PR number'),
     repo: tool.schema.string().optional().describe('Repo in owner/repo format (overrides detection target)'),
@@ -81,7 +128,7 @@ export const forgeReactionListTool = tool({
 
       logDebugEvent('forge_reaction_list.target', { backend, repo, issue: issueNum });
 
-      if (backend === 'gitlab') return 'GitLab reactions (award emoji) are not supported yet.';
+      if (backend === 'gitlab') return listGitlabReactions(repo!, issueNum, cwd);
       return backend === 'forgejo'
         ? listForgejoReactions(repo!, issueNum, cwd)
         : listGhReactions(repo!, issueNum, cwd);

@@ -575,3 +575,47 @@ export async function gitlabApi(
     };
   }
 }
+
+export interface GitLabPagedOptions {
+  perPage?: number;
+  maxPages?: number;
+  signal?: AbortSignal;
+}
+
+export interface GitLabPagedResult {
+  ok: boolean;
+  status: number;
+  items: any[];
+  pages: number;
+  error?: string;
+}
+
+/**
+ * GET all pages of a list endpoint (`per_page`, `page`), bounded by `maxPages`.
+ * Works for paths with or without an existing query string; every call goes
+ * through `gitlabApi` (no redirects, host-bound token).
+ */
+export async function gitlabApiPaged(
+  path: string,
+  config: GitLabConfig,
+  opts: GitLabPagedOptions = {}
+): Promise<GitLabPagedResult> {
+  const perPage = opts.perPage ?? 100;
+  const maxPages = Math.max(1, opts.maxPages ?? 10);
+  const items: any[] = [];
+  for (let page = 1; page <= maxPages; page++) {
+    const sep = path.includes('?') ? '&' : '?';
+    const result = await gitlabApi(`${path}${sep}per_page=${perPage}&page=${page}`, config, {
+      signal: opts.signal,
+    });
+    if (!result.ok) {
+      return { ok: false, status: result.status, items, pages: page, error: result.error };
+    }
+    const pageItems = Array.isArray(result.data) ? result.data : [];
+    items.push(...pageItems);
+    if (pageItems.length < perPage) {
+      return { ok: true, status: result.status, items, pages: page };
+    }
+  }
+  return { ok: true, status: 200, items, pages: maxPages };
+}

@@ -250,6 +250,7 @@ const READ_ONLY_TOOLS = [
   'forge_pr_comments',
   'forge_pr_threads', // GraphQL reviewThreads query only (read)
   'forge_pr_review',
+  'forge_pr_wait_review', // GET MR, award emoji and notes (polling read)
   'forge_label_list',
   'forge_reaction_list',
   'forge_ci_runs', // GET actions/runs (Forgejo: + actions/tasks fallback)

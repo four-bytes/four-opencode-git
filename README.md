@@ -51,13 +51,13 @@ argument; they receive the resolved absolute path.
 
 stdout carries JSON-RPC only in server mode; `--help` and `--list-tools` print their
 text to stdout and exit. Diagnostics go to stderr. `FOUR_GIT_LEGACY_TOOLS=1`
-also applies to the MCP entry (legacy profile: 73 tools instead of 47). Both counts
+also applies to the MCP entry (legacy profile: 74 tools instead of 48). Both counts
 are registry totals: read-only mode — the default — registers only the non-mutating
-ones (18 of 44, 30 of 70 with the legacy profile).
+ones (20 of 48, 32 of 74 with the legacy profile).
 `Tool.Result` is mapped to a single text block — `title`, `metadata` and
 `attachments` are dropped (no MCP channel for them on a call result).
 
-## Tools (47 default · 73 with legacy profile)
+## Tools (48 default · 74 with legacy profile)
 
 > **Legacy provider tools:** the provider-specific `gh_*`, `gitlab_*` and `forgejo_*` tools that
 > **duplicate** `forge_*` / `issue_list` (issue + PR create/list/view/close/comments/review/merge,
@@ -97,8 +97,8 @@ the `remote` line is omitted. Detached HEAD reports the 7-char short OID. Pass
 ### Git write tools (8) — #124, `--allow-write` only
 
 All eight are classified mutating: in read-only mode (the MCP default) they are not registered.
-`forge_branch_cleanup` is a forge tool, but it is listed here with the branch tools it belongs to
-and is not counted among the 27 forge-agnostic tools below.
+the branch tools it belongs to
+and is not counted among the 28 forge-agnostic tools below.
 `add`/`remove`/`delete`-style actions print one line; list output (`git_worktree list`,
 `forge_branch_cleanup`) is a header plus one line per entry. Each action refuses the states that
 are unsafe for it (see below) instead of guessing; `git_fetch` only touches remote-tracking refs
@@ -179,7 +179,7 @@ host gets no credentials. Network git commands are killed after 120 s.
   use it when a repo's issues live somewhere other than its forge. An unrecognised host
   returns `No issue backend for <host>.` as a plain string, not an error.
 
-### Forge-agnostic tools (27)
+### Forge-agnostic tools (28)
 
 Every `forge_*` tool detects GitHub, GitLab or Forgejo from `git remote get-url origin`;
 an optional `backend` overrides detection and `repo` overrides the detection target. Where a
@@ -236,12 +236,23 @@ entries (`limit`) and the pagination caps, which are marked when they cut; never
   must succeed); `rebase: true` runs `PUT …/rebase` first when needed (only when asked)
 - `forge_pr_close` — close a PR without merging, with an optional comment; GitLab → not
   supported yet
+- `forge_pr_wait_review` — GitLab MR only: polls every `interval_s` (default 60) until
+  pr-agent finishes or `timeout_s` (default 1800). Reads the current MR head sha, paged
+  status award emoji (`eyes` running, `white_check_mark` clean, `warning` findings,
+  `heavy_minus_sign` skipped, `x` failed; optional case-insensitive `bot_user`) and paged
+  review notes (`last_run.head_sha` must match; skipped/failed finish immediately). One
+  compact line: status, 7-char head sha, active/resolved findings, `security concerns=yes|no`
+  — never the review body. Timeout/abort return the last seen state with
+  `timeout after`/`aborted after`. GitHub/Forgejo → `not supported yet`
 - `forge_label_list` — labels normalized to `name  #color  description`
 - `forge_label_create` — create a label (`color` is six hex digits without `#`)
 - `forge_label_apply` — add labels to an issue/PR (GitLab: issues only); label names are validated first
 - `forge_label_remove` — remove labels from an issue/PR (GitLab: issues only); label names are validated first
 - `forge_reaction_add` — add a reaction (`+1|-1|laugh|confused|heart|hooray|rocket|eyes`)
-- `forge_reaction_list` — reactions as counts, in first-occurrence order
+- `forge_reaction_list` — reactions as counts, in first-occurrence order. GitLab lists
+  award emoji (MR endpoint, 404 falls back to issue endpoint), paged (`per_page=100`,
+  bounded), grouped by emoji name with @user lists and a total line; `forge_reaction_add`
+  stays GitHub/Forgejo only
 - `forge_workflow_dispatch` — **starts** a `workflow_dispatch` run (outward-facing: the workflow may
   build or deploy). `workflow` is the file name (`demo-image.yml`), `ref` defaults to the default
   branch, `inputs` are string key/values. Returns the run id + link when the API returns one, else
