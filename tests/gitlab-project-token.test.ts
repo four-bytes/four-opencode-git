@@ -365,6 +365,41 @@ describe('per-repo GitLab token file from a linked worktree (#157)', () => {
       config: { token, host: HOST },
     });
   });
+
+  it('ignores an unrelated checkout pointed to by core.worktree and uses the main token', () => {
+    const xdg = secretsFile('GITLAB_HOST_SCALE=gitlab.scale.sc\n');
+    const { main, worktree } = repoWithOriginAndWorktree(REMOTE_B);
+    const token = 'glpat-main-core-worktree-secret';
+    const unrelatedToken = 'glpat-unrelated-core-worktree-secret';
+    writeTokenFile(main, token);
+    const unrelated = repoWithOrigin(REMOTE_B);
+    writeTokenFile(unrelated, unrelatedToken);
+    Bun.spawnSync(['git', 'config', 'core.worktree', unrelated], { cwd: main });
+
+    expect(getGitLabConfig(worktree, { XDG_CONFIG_HOME: xdg })).toEqual({
+      ok: true,
+      config: { token, host: HOST },
+    });
+    expect(getGitLabConfig(main, { XDG_CONFIG_HOME: xdg })).toEqual({
+      ok: true,
+      config: { token, host: HOST },
+    });
+  });
+
+  it('never reads the unrelated core.worktree checkout when the main checkout has no token', () => {
+    const xdg = secretsFile('GITLAB_HOST_SCALE=gitlab.scale.sc\n');
+    const { main, worktree } = repoWithOriginAndWorktree(REMOTE_B);
+    const unrelatedToken = 'glpat-unrelated-no-main-token';
+    const unrelated = repoWithOrigin(REMOTE_B);
+    writeTokenFile(unrelated, unrelatedToken);
+    Bun.spawnSync(['git', 'config', 'core.worktree', unrelated], { cwd: main });
+
+    for (const cwd of [worktree, main]) {
+      const result = getGitLabConfig(cwd, { XDG_CONFIG_HOME: xdg });
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.message).not.toContain(unrelatedToken);
+    }
+  });
 });
 
 describe('per-client token directory (#148)', () => {

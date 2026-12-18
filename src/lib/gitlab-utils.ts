@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2025-2026 Four Bytes
 
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { clientTokenDir, resolveClientProfile, type ClientProfile } from './client-profile';
 import { logDebugEvent } from './debug-logger';
@@ -211,22 +211,56 @@ function repoRoot(cwd: string): string {
   return cwd;
 }
 
-/** Absolute git common directory for `cwd`, or null when git cannot answer. */
-function gitCommonDir(cwd: string): string | null {
+/** One `git rev-parse <arg>` run in `cwd`, or null when git cannot answer. */
+function revParse(cwd: string, arg: string): string | null {
   try {
-    const result = Bun.spawnSync(['git', 'rev-parse', '--git-common-dir'], {
+    const result = Bun.spawnSync(['git', 'rev-parse', arg], {
       cwd,
       stdout: 'pipe',
       stderr: 'pipe',
     });
     if (result.exitCode === 0) {
-      const common = result.stdout.toString().trim();
-      if (common) return resolve(cwd, common);
+      const value = result.stdout.toString().trim();
+      if (value) return value;
     }
   } catch {
-    // No common directory available.
+    // No answer from git.
   }
   return null;
+}
+
+/** Resolve symlinks when the path exists, else return the resolved path. */
+function realPath(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return resolve(path);
+  }
+}
+
+/**
+ * Whether `root` is the main checkout sharing `common`: its git dir and common
+ * dir both resolve to `common`. Rejects linked worktrees (git dir differs) and
+ * unrelated checkouts (e.g. a `core.worktree` hint pointing elsewhere), so
+ * token lookup never reads another checkout's `.local/`.
+ */
+/** Whether `root` belongs to the repository with common dir `common`. */
+function isWorktreeOfCommon(root: string, common: string): boolean {
+  const expected = realPath(common);
+  const commonDir = revParse(root, '--git-common-dir');
+  return !!commonDir && realPath(resolve(root, commonDir)) === expected;
+}
+
+function isMainCheckoutFor(root: string, common: string): boolean {
+  if (!isWorktreeOfCommon(root, common)) return false;
+  const gitDir = revParse(root, '--git-dir');
+  return !!gitDir && realPath(resolve(root, gitDir)) === realPath(common);
+}
+
+/** Absolute git common directory for `cwd`, or null when git cannot answer. */
+function gitCommonDir(cwd: string): string | null {
+  const common = revParse(cwd, '--git-common-dir');
+  return common ? resolve(cwd, common) : null;
 }
 
 /**
@@ -251,7 +285,7 @@ function mainWorktreeRoot(cwd: string): string {
       if (config.exitCode === 0) {
         const value = config.stdout.toString().trim();
         const root = value ? resolve(common, value) : '';
-        if (root && existsSync(join(root, '.git'))) return root;
+        if (root && isMainCheckoutFor(root, common)) return root;
       }
     } catch {
       // No usable core.worktree hint.
@@ -261,7 +295,7 @@ function mainWorktreeRoot(cwd: string): string {
       if (raw) {
         const target = resolve(common, raw);
         const root = basename(target) === '.git' ? dirname(target) : target;
-        if (existsSync(join(root, '.git'))) return root;
+        if (isMainCheckoutFor(root, common)) return root;
       }
     } catch {
       // No backlink file.
@@ -281,13 +315,18 @@ function mainWorktreeRoot(cwd: string): string {
         if (!entry) continue;
         if (lines.some((line) => line.trim() === 'bare')) continue;
         const path = entry.slice('worktree '.length).trim();
-        if (path && resolve(cwd, path) !== common) return path;
+        if (!path) continue;
+        const abs = resolve(cwd, path);
+        if (common && isMainCheckoutFor(abs, common)) return abs;
       }
     }
   } catch {
     // Fall through to --git-common-dir.
   }
-  if (common) return dirname(common);
+  if (common) {
+    const parent = dirname(common);
+    if (isMainCheckoutFor(parent, common)) return parent;
+  }
   return cwd;
 }
 
@@ -298,8 +337,12 @@ function mainWorktreeRoot(cwd: string): string {
  */
 function tokenRoots(cwd: string): string[] {
   const root = repoRoot(cwd);
+  const common = gitCommonDir(cwd);
   const main = mainWorktreeRoot(cwd);
-  return main !== root ? [root, main] : [root];
+  const roots: string[] = [];
+  if (!common || isWorktreeOfCommon(root, common)) roots.push(root);
+  if (main !== root) roots.push(main);
+  return roots.length > 0 ? roots : [cwd];
 }
 
 type ProjectTokenRead =
