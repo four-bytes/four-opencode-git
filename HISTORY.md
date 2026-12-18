@@ -1,5 +1,20 @@
 # HISTORY — four-opencode-git
 
+## 0.27.0 — GitLab async rebase polling in forge_pr_merge (#163)
+- `forge_pr_merge` with `rebase: true` on GitLab now waits for GitLab's asynchronous
+  rebase after `PUT …/rebase`: it polls
+  `GET projects/<enc>/merge_requests/<iid>?include_rebase_in_progress=true` (default
+  ~2s interval, ~60s timeout) until `rebase_in_progress` is false, reports a non-empty
+  `merge_error` and never merges in that case, and returns a clear timeout refusal.
+  Older GitLab without `rebase_in_progress` counts as finished immediately.
+- After the rebase finishes it re-reads the MR (latest sha/status), re-runs the pre-merge
+  refusal and `gitlabNeedsRebase`, then merges as before.
+- The tool context abort signal (`abort`/`signal`) is threaded through `gitlabApi` and
+  the abortable poll sleep; abort returns a clear "merge aborted — not merged" line.
+  `mergeGitlabMr` accepts optional `{ rebasePollMs, rebaseTimeoutMs, signal }` for tests.
+- Tests cover async in-progress → finished polling (new sha merged), timeout, and
+  `merge_error` refusal against a fake GitLab; `forge_pr_merge` description updated.
+
 ## 0.26.0 — GitLab issue close/reopen + CI pipelines, logs and retry (#156)
 - `forge_issue_close` supports GitLab: `PUT projects/<enc>/issues/<iid>` with `state_event: close`
   or `reopen` (`reopen: true`, GitLab only; other forges return a not-supported line). The optional
