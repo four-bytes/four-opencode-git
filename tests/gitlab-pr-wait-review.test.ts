@@ -327,6 +327,15 @@ describe('forge_pr_wait_review on GitLab', () => {
     expect(out).toContain('resolved=1');
     expect(out).toContain('security concerns=no');
   });
+  it('fails when the award emoji list is truncated', async () => {
+    const { ctx } = setup();
+    const fillerAwards = Array.from({ length: 100 }, (_, i) =>
+      emoji('tada', 'other', `2026-01-01T00:00:${String(i % 60).padStart(2, '0')}Z`)
+    );
+    stubFetch(routes({ awards: () => fillerAwards, notes: () => [] }));
+    const out = await forgePrWaitReviewTool.execute({ pr: 5, interval_s: 1, timeout_s: 3 }, ctx);
+    expect(out).toBe('Failed to read award emoji on !5: award emoji list truncated');
+  });
 });
 describe('forge_reaction_list on GitLab', () => {
   it('pages >100 award emoji, groups users and falls back from MR to issue on 404', async () => {
@@ -380,5 +389,22 @@ describe('gitlabApiPaged', () => {
     expect(calls[1]).toContain('per_page=100');
     expect(nonFinite.ok).toBe(true);
     expect(nonFinite.truncated).toBe(true);
+  });
+  it('falls back to the default page cap for non-finite maxPages', async () => {
+    const items = Array.from({ length: 100 }, (_, i) => ({ id: i }));
+    const calls = stubFetch((url) =>
+      url.includes('/award_emoji') ? { json: items } : undefined
+    );
+    const cfg = { token: 't', host: 'https://gitlab.example.test' };
+    const path = 'projects/grp%2Fproj/merge_requests/5/award_emoji';
+    const nan = await gitlabApiPaged(path, cfg, { maxPages: Number.NaN });
+    expect(nan.ok).toBe(true);
+    expect(nan.pages).toBe(10);
+    expect(nan.truncated).toBe(true);
+    expect(calls).toHaveLength(10);
+    const infinity = await gitlabApiPaged(path, cfg, { maxPages: Number.POSITIVE_INFINITY });
+    expect(infinity.ok).toBe(true);
+    expect(infinity.pages).toBe(10);
+    expect(calls).toHaveLength(20);
   });
 });

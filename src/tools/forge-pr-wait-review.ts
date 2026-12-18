@@ -48,8 +48,9 @@ async function pollPrAgent(
   if (!mrRes.ok) return { ok: false, error: `Failed to get MR !${pr}: ${mrRes.error}` };
   const headSha = mrHeadSha(mrRes.data);
   const reactionsRes = await gitlabApiPaged(`${base}/award_emoji`, config, { signal });
-  if (!reactionsRes.ok) {
-    return { ok: false, error: `Failed to read award emoji on !${pr}: ${reactionsRes.error}` };
+  if (!reactionsRes.ok || reactionsRes.truncated) {
+    const reason = reactionsRes.error ?? 'award emoji list truncated';
+    return { ok: false, error: `Failed to read award emoji on !${pr}: ${reason}` };
   }
   const statusReaction = selectPrAgentStatusReaction(reactionsRes.items, botUser);
   const status = statusReaction?.status ?? 'unknown';

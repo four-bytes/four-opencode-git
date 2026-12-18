@@ -606,7 +606,11 @@ export async function gitlabApiPaged(
     typeof rawPerPage === 'number' && Number.isFinite(rawPerPage)
       ? Math.min(100, Math.max(1, Math.floor(rawPerPage)))
       : 100;
-  const maxPages = Math.max(1, opts.maxPages ?? 10);
+  const rawMaxPages = opts.maxPages;
+  const maxPages =
+    typeof rawMaxPages === 'number' && Number.isFinite(rawMaxPages)
+      ? Math.max(1, Math.floor(rawMaxPages))
+      : 10;
   const items: any[] = [];
   let lastStatus = 200;
   for (let page = 1; page <= maxPages; page++) {
