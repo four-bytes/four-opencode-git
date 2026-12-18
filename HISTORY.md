@@ -1,5 +1,20 @@
 # HISTORY — four-opencode-git
 
+## 0.27.2 — gh_bot_review reads cubic-dev-ai inline review threads (#161)
+- `gh_bot_review` now reads cubic-dev-ai inline findings from GraphQL review threads
+  (`fetchGhThreadData` + `mapGhThreads`) instead of only REST reviews/issue comments, so open
+  inline cubic findings no longer collapse to `No bot findings`. Resolved threads are skipped
+  and only threads rooted by a login containing `cubic-dev-ai` (`cubic-dev-ai[bot]`) are read.
+- New `parseCubicInlineFinding` extracts P1-P3 severity, `<!-- metadata:{"confidence":N} -->`
+  confidence, a whitespace-collapsed one-line description, and whether a ```suggestion block
+  is attached (with its content). Findings carry `location` (`path:line`), `confidence`,
+  `hasSuggestion` and `threadId`; `parseCubicDev` XML severity now accepts P3 too.
+- coderabbitai/dependabot REST review/comment parsing is unchanged; cubic REST reviews and
+  comments are skipped when inline threads are the source (no duplicate/resolved-summary
+  noise). GraphQL failures surface as `Error: ...` through the existing catch.
+- Tests cover a recorded cubic inline comment fixture, the open/resolved/non-cubic thread
+  collector, and P3 XML severity.
+
 ## 0.27.1 — Cleanup keeps no local branch after a GitLab rebase-merge (#164)
 - `MergedHead` now carries the optional `sourceBranch` where each backend exposes
   it (GitLab `mr.source_branch`, GitHub `headRefName`, Forgejo `head.label` with

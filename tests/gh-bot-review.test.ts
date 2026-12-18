@@ -5,10 +5,14 @@ import { describe, it, expect } from 'bun:test';
 import {
   parseCodeRabbit,
   parseCubicDev,
+  parseCubicInlineFinding,
+  collectCubicInlineFindings,
+  cubicThreadTruncationFinding,
   parseDependabot,
   parseBotContent,
   type BotFinding,
 } from '../src/tools/gh-bot-review';
+import type { GhReviewThreadView } from '../src/lib/gh-reviews';
 
 // ────────────────────────────────────────────────────────────────
 // Unit tests — parseCodeRabbit
@@ -243,6 +247,145 @@ describe('parseCubicDev', () => {
     const body = '<file name="src/tools/bar.ts">\n</file>';
     const findings = parseCubicDev(body);
     expect(findings).toHaveLength(0);
+  });
+
+  it('accepts P3 severity in XML violations', () => {
+    const body = [
+      '<file name="src/tools/bar.ts">',
+      '<violation number="1" location="src/tools/bar.ts:7">',
+      'P3: Prefer a named constant here.',
+      '</violation>',
+      '</file>',
+    ].join('\n');
+
+    const findings = parseCubicDev(body);
+    expect(findings).toHaveLength(1);
+    expect(findings[0]!.severity).toBe('P3');
+  });
+});
+
+// ────────────────────────────────────────────────────────────────
+// Recorded cubic-dev-ai inline review comment fixture (#161)
+// ────────────────────────────────────────────────────────────────
+
+const CUBIC_INLINE_BODY = [
+  '<!-- cubic:v=1.2.3 -->',
+  '<!-- cubic:review-run=run-159 -->',
+  '<!-- metadata:{"confidence":5} -->',
+  'P3: Consider extracting this repeated',
+  'condition into a helper.',
+  '',
+  '<details>',
+  '<summary>Prompt for AI agents</summary>',
+  'Review the duplicated condition.',
+  '</details>',
+  '```suggestion',
+  'const isReady = value > 0;',
+  '```',
+].join('\n');
+
+function fakeThread(
+  overrides: Partial<GhReviewThreadView> = {}
+): GhReviewThreadView {
+  const author = overrides.author ?? 'cubic-dev-ai[bot]';
+  return {
+    id: 'PRRT_thread',
+    path: 'src/tools/example.ts',
+    line: 12,
+    isResolved: false,
+    isOutdated: false,
+    isCollapsed: false,
+    author,
+    comments: [
+      {
+        id: '101',
+        author,
+        createdAt: '2026-12-18T10:00:00Z',
+        body: CUBIC_INLINE_BODY,
+      },
+    ],
+    commentTotal: 1,
+    replyTargetId: '101',
+    commentIds: ['101'],
+    ...overrides,
+  };
+}
+
+describe('parseCubicInlineFinding', () => {
+  it('parses a recorded cubic inline comment fixture', () => {
+    const finding = parseCubicInlineFinding(
+      CUBIC_INLINE_BODY,
+      'src/tools/example.ts',
+      12,
+      'PRRT_kwDOexample'
+    );
+
+    expect(finding.bot).toBe('cubic-dev-ai');
+    expect(finding.type).toBe('bug');
+    expect(finding.actionable).toBe(true);
+    expect(finding.file).toBe('src/tools/example.ts');
+    expect(finding.line).toBe(12);
+    expect(finding.severity).toBe('P3');
+    expect(finding.confidence).toBe(5);
+    expect(finding.description).toBe(
+      'Consider extracting this repeated condition into a helper.'
+    );
+    expect(finding.hasSuggestion).toBe(true);
+    expect(finding.suggestion).toContain('const isReady = value > 0;');
+    expect(finding.location).toBe('src/tools/example.ts:12');
+    expect(finding.threadId).toBe('PRRT_kwDOexample');
+  });
+});
+
+describe('collectCubicInlineFindings', () => {
+  it('preserves an unknown line as null and location without :0', () => {
+    const threads: GhReviewThreadView[] = [
+      fakeThread({ id: 'PRRT_null_line', line: null }),
+    ];
+
+    const findings = collectCubicInlineFindings(threads);
+
+    expect(findings).toHaveLength(1);
+    expect(findings[0]!.line).toBeNull();
+    expect(findings[0]!.location).toBe('src/tools/example.ts');
+  });
+
+  it('returns only open cubic-dev-ai threads', () => {
+    const threads: GhReviewThreadView[] = [
+      fakeThread({ id: 'PRRT_open' }),
+      fakeThread({ id: 'PRRT_resolved', isResolved: true }),
+      fakeThread({ id: 'PRRT_other', author: 'coderabbitai[bot]' }),
+    ];
+
+    const findings = collectCubicInlineFindings(threads);
+
+    expect(findings).toHaveLength(1);
+    expect(findings[0]!.threadId).toBe('PRRT_open');
+    expect(findings[0]!.location).toBe('src/tools/example.ts:12');
+    expect(findings[0]!.severity).toBe('P3');
+  });
+});
+
+describe('cubicThreadTruncationFinding', () => {
+  it('reports a meta finding when threads were truncated', () => {
+    const meta = cubicThreadTruncationFinding(100, 143);
+
+    expect(meta).toEqual({
+      bot: 'cubic-dev-ai',
+      type: 'meta',
+      severity: 'info',
+      file: '',
+      line: null,
+      description: 'cubic review threads truncated: first 100 of 143 read',
+      suggestion: '',
+      actionable: false,
+      location: '',
+    });
+  });
+
+  it('returns null when all threads were read', () => {
+    expect(cubicThreadTruncationFinding(15, 15)).toBeNull();
+    expect(cubicThreadTruncationFinding(15, 10)).toBeNull();
   });
 });
 

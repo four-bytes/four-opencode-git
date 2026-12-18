@@ -3,7 +3,7 @@
 ## Pointer
 - Meta-repo: `~/four-opencode-plugins/`
 - Repo: `four-bytes/four-opencode-git`
-- Package: `@four-bytes/four-opencode-git` v0.27.1
+- Package: `@four-bytes/four-opencode-git` v0.27.2
 - Build: `bun run build` → `dist/four-opencode-git.js`
 - Test: `bun test`
 
@@ -97,7 +97,7 @@ without shell git: `tests/git-cycle-e2e.test.ts` (fake Forgejo + bare remote).
 - `gh_issue_create` — create issue; validates labels/assignees first, unknown aborts before the POST
 - `gh_branch_cleanup` — legacy (GitHub only); use `forge_branch_cleanup`
 - `gh_release_info` — structured release metadata
-- `gh_bot_review` — parse AI bot reviews (CodeRabbit, cubic-dev)
+- `gh_bot_review` — parse AI bot reviews (CodeRabbit, cubic-dev); cubic-dev-ai reads open inline review threads via GraphQL (path:line, P1-P3, confidence, suggestion flag, resolved skipped)
 
 ### forge_pr_threads: structured format and filters (#129)
 `src/lib/review-threads.ts`: filter parsing (`state` / `include_resolved` alias / `since` /
