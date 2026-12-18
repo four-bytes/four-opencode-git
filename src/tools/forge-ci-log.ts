@@ -6,6 +6,8 @@ import { resolveForgeContext, type Backend } from '../lib/forge-resolver';
 import { runGh } from '../lib/gh-utils';
 import { type ForgejoConfig, forgejoApi, forgejoApiText, getForgejoConfig } from '../lib/forgejo-utils';
 import { MAX_TAIL, clampTail, formatRun, ndjsonToText, normalizeForgejoRun, normalizeGhRun, tailLog } from '../lib/forge-ci';
+import { decodeGitlabProjectPath, gitlabApi, gitlabApiText, getGitLabConfig } from '../lib/gitlab-utils';
+import { CI_JOB_PAGES, fetchGitlabJobs, normalizeGitlabPipeline } from '../lib/gitlab-ci';
 import { logDebugEvent } from '../lib/debug-logger';
 
 /** Jobs whose log is printed when no `job` is given. */
@@ -161,14 +163,51 @@ async function forgejoLog(repo: string, run: number, jobId: number | undefined, 
 }
 
 // ────────────────────────────────────────────────────────────────
+// GitLab
+// ────────────────────────────────────────────────────────────────
+
+async function gitlabLog(projectId: string, run: number, jobId: number | undefined, tail: number, cwd: string): Promise<string> {
+  const cfg = getGitLabConfig(cwd);
+  if (!cfg.ok) return cfg.message;
+  const pipelineRes = await gitlabApi(`projects/${projectId}/pipelines/${run}`, cfg.config);
+  if (!pipelineRes.ok) {
+    return `Failed to read CI pipeline ${run}: ${pipelineRes.error} (pass the pipeline id from forge_ci_runs)`;
+  }
+  const ciRun = normalizeGitlabPipeline(pipelineRes.data);
+
+  const jobsRes = await fetchGitlabJobs(projectId, run, cfg.config);
+  if (!jobsRes.ok) return jobsRes.error;
+  // GitLab lists jobs newest first; pickJobs expects the last element to be the newest.
+  const jobs = [...jobsRes.jobs].sort((a, b) => Number(a.id) - Number(b.id));
+  const picked = pickJobs(jobs, jobId);
+  if (jobId !== undefined && picked.length === 0) {
+    return jobsRes.capped
+      ? `Error: job ${jobId} membership in run ${run} is unknown — the job list is capped at the newest ${CI_JOB_PAGES * 100} jobs.`
+      : `Error: job ${jobId} is not part of run ${run}.`;
+  }
+
+  const out = [`[gitlab] CI LOG — ${decodeGitlabProjectPath(projectId)}`, `  ${formatRun(ciRun)}`, ...jobs.map(jobLine)];
+  if (jobsRes.capped) out.push(`  (job list capped at the newest ${CI_JOB_PAGES * 100} jobs)`);
+
+  for (const j of picked) {
+    out.push('', `── job ${j.id} ${j.name}`);
+    const log = await gitlabApiText(`projects/${projectId}/jobs/${j.id}/trace`, cfg.config);
+    if (log.ok) out.push(tailLog(log.text, tail));
+    else if (log.status === 404) out.push('  log not available (HTTP 404) — no trace is available or the job was not found.');
+    else out.push(`  log not available (${log.error})`);
+  }
+  return out.join('\n');
+}
+
+// ────────────────────────────────────────────────────────────────
 // Tool definition
 // ────────────────────────────────────────────────────────────────
 
 export const forgeCiLogTool = tool({
   description:
-    `Read one CI run (GitHub Actions / Forgejo Actions) of the current repo regardless of forge: the run line, its jobs with state (GitHub: also the failed steps), then the log tail of the failed jobs (or of \`job\`, or of the last job; Forgejo 17+ also names failed steps) — error lines first, then the last \`tail\` lines (default 80, max ${MAX_TAIL}), timestamps and colour codes stripped. \`run\` is the run id from forge_ci_runs. Forgejo before 17 has no job-log API: job states and the run link only. GitLab is not supported.`,
+    `Read one CI run (GitHub Actions / Forgejo Actions / GitLab pipelines) of the current repo regardless of forge: the run line, its jobs with state (GitHub: also the failed steps), then the log tail of the failed jobs (or of \`job\`, or of the last job; Forgejo 17+ also names failed steps) — error lines first, then the last \`tail\` lines (default 80, max ${MAX_TAIL}), timestamps and colour codes stripped. \`run\` is the run id from forge_ci_runs (GitLab: the pipeline id). Forgejo before 17 has no job-log API: job states and the run link only. GitLab reads the pipeline jobs and each job trace; a 404 trace means no trace is available or the job was not found.`,
   args: {
-    run: tool.schema.number().describe('Run id (the "id" column of forge_ci_runs)'),
+    run: tool.schema.number().describe('Run id (the "id" column of forge_ci_runs; GitLab: pipeline id)'),
     job: tool.schema.number().optional().describe('Job id to print (default: failed jobs, else the last job)'),
     tail: tool.schema.number().optional().describe(`Log lines per job (default 80, max ${MAX_TAIL})`),
     repo: tool.schema.string().optional().describe('Repo in owner/repo format (overrides detection target)'),
@@ -191,7 +230,7 @@ export const forgeCiLogTool = tool({
       if (!resolved.ok) return resolved.message;
       const { backend, repo } = resolved.ctx;
 
-      if (backend === 'gitlab') return 'GitLab pipeline logs are not supported yet.';
+      if (backend === 'gitlab') return await gitlabLog(repo!, run, job, tail, cwd);
       return backend === 'forgejo'
         ? await forgejoLog(repo!, run, job, tail, cwd)
         : await githubLog(repo!, run, job, tail, cwd);

@@ -731,6 +731,87 @@ export async function gitlabApi(
   }
 }
 
+export interface GitLabApiTextResult {
+  ok: boolean;
+  status: number;
+  text: string;
+  error?: string;
+}
+
+/** Bounded rolling tail kept in memory for a job trace (tailLog outputs at most 16k chars). */
+export const GITLAB_TRACE_MAX_CHARS = 64_000;
+
+/**
+ * GET a GitLab endpoint that answers plain text (a job trace). Same host-bound
+ * token, `redirect: 'manual'` and signal handling as {@link gitlabApi}; the
+ * token is never included in an error message. The body is streamed and only a
+ * bounded tail is kept; an error response body is not read at all.
+ */
+export async function gitlabApiText(
+  path: string,
+  config: GitLabConfig,
+  init?: Pick<GitLabApiInit, 'signal' | 'timeoutMs'>
+): Promise<GitLabApiTextResult> {
+  const url = `${config.host}/api/v4/${path}`;
+  try {
+    const opts: RequestInit = {
+      method: 'GET',
+      headers: { 'PRIVATE-TOKEN': config.token, Accept: 'text/plain' },
+      redirect: 'manual',
+    };
+    const signals = [
+      init?.signal,
+      init?.timeoutMs !== undefined ? AbortSignal.timeout(init.timeoutMs) : undefined,
+    ].filter((s): s is AbortSignal => s !== undefined);
+    if (signals.length > 0) opts.signal = signals.length === 1 ? signals[0] : AbortSignal.any(signals);
+
+    const response = await fetch(url, opts);
+    if (response.status >= 300 && response.status < 400) {
+      if (response.body) await response.body.cancel().catch(() => undefined);
+      return {
+        ok: false,
+        status: response.status,
+        text: '',
+        error: `HTTP ${response.status} redirect to ${response.headers.get('location') ?? '?'} not followed — fix GITLAB_HOST`,
+      };
+    }
+    if (!response.ok) {
+      if (response.body) await response.body.cancel().catch(() => undefined);
+      return { ok: false, status: response.status, text: '', error: `HTTP ${response.status}` };
+    }
+
+    let text: string;
+    if (response.body) {
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let tail = '';
+      let truncated = false;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        tail += decoder.decode(value, { stream: true });
+        if (tail.length > GITLAB_TRACE_MAX_CHARS) {
+          tail = tail.slice(-GITLAB_TRACE_MAX_CHARS);
+          truncated = true;
+        }
+      }
+      tail += decoder.decode();
+      if (tail.length > GITLAB_TRACE_MAX_CHARS) {
+        tail = tail.slice(-GITLAB_TRACE_MAX_CHARS);
+        truncated = true;
+      }
+      text = truncated
+        ? `… (trace truncated to the last ${GITLAB_TRACE_MAX_CHARS} characters)\n${tail}`
+        : tail;
+    } else {
+      text = await response.text();
+    }
+    return { ok: true, status: response.status, text, error: undefined };
+  } catch (err) {
+    return { ok: false, status: 0, text: '', error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
 export interface GitLabPagedOptions {
   perPage?: number;
   maxPages?: number;

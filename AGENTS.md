@@ -3,11 +3,11 @@
 ## Pointer
 - Meta-repo: `~/four-opencode-plugins/`
 - Repo: `four-bytes/four-opencode-git`
-- Package: `@four-bytes/four-opencode-git` v0.25.1
+- Package: `@four-bytes/four-opencode-git` v0.26.0
 - Build: `bun run build` → `dist/four-opencode-git.js`
 - Test: `bun test`
 
-## Tool Stack (48 default · 74 with the legacy profile)
+## Tool Stack (49 default · 75 with the legacy profile)
 **`forge_*` replaces the DUPLICATE provider-specific tools** — only `gh_*`/`gitlab_*`/`forgejo_*` tools that duplicate `forge_*`/`issue_list` are registered with `FOUR_GIT_LEGACY_TOOLS=1` (default off). Provider-only tools with no `forge_*` equivalent (`gh_bot_review`, `gh_release_info`, `gh_pr_comment`, `forgejo_repo_list`, `forgejo_repo_create`, `forgejo_repo_archive`, `gitlab_mr_comment`) stay always on.
 ### forge_workflow_dispatch — start a CI run
 `POST /repos/{repo}/actions/workflows/{file}/dispatches` with `{ref, inputs}` (Forgejo API, GitHub via
@@ -29,11 +29,21 @@ GitHub `gh api repos/{repo}/milestones` (id = `number`), Forgejo `/repos/{repo}/
 match → one error line, nothing written. Create/edit refuse duplicate titles. list is read-only,
 create/edit mutating. GitLab not supported.
 
-### forge_ci_runs / forge_ci_log — read CI
-Normalized run lines for GitHub Actions (`gh api …/actions/runs`) and Forgejo Actions
-(`/actions/runs`, fallback `/actions/tasks`), helpers in `src/lib/forge-ci.ts`. `forge_ci_log` tails
-job logs (capped); Forgejo 17+ via `actions/runs/{id}/jobs` + `actions/jobs/{id}/logs`, on 15.x (404)
-job states from `actions/tasks` + the run link. Both read-only.
+### forge_issue_close — GitLab close/reopen (#156)
+GitLab `PUT projects/<enc>/issues/<iid>` with `{ state_event: 'close' }`; `reopen: true`
+sends `'reopen'` (GitLab only — GitHub/Forgejo return a one-line not-supported message).
+Optional comment is posted FIRST (`POST …/issues/<iid>/notes`); a failed comment leaves
+the state unchanged. `not_planned` is a plain close on GitLab. `[gitlab] ✓ Closed issue #<n>`.
+
+### forge_ci_runs / forge_ci_log / forge_ci_retry — read CI and retry (#156)
+GitHub Actions (`gh api …/actions/runs`), Forgejo Actions (`/actions/runs`, fallback
+`/actions/tasks`) and GitLab pipelines (`/projects/<enc>/pipelines` or an MR's
+`merge_requests/<pr>/pipelines`, `ref` filter), normalized helpers in `src/lib/forge-ci.ts`
+and `src/lib/gitlab-ci.ts`. `forge_ci_log` tails job logs (capped); GitLab reads pipeline
+detail, jobs and `jobs/<id>/trace` (404 = no trace available or job not found). `forge_ci_retry`
+(GitLab only, mutating/`--allow-write`) POSTs `projects/<enc>/jobs/<id>/retry`. Forgejo 17+ uses
+`actions/runs/{id}/jobs` + `actions/jobs/{id}/logs`; 15.x (404) shows job states + run link.
+runs/log are read-only.
 
 ### git_analyze — Unified Analysis Dispatcher
 Collapses 7 metrics into 1 tool schema. Pass `metric` arg to route:
@@ -155,7 +165,7 @@ Per-repo token lookup falls back from a linked worktree root to the main checkou
 - `forgejo_repo_archive` — set/clear `archived` on `owner/repo` (default: origin repo)
 
 ## Architecture
-- Entry: `src/four-opencode-git.ts` — registers all 48 tools (74 with `FOUR_GIT_LEGACY_TOOLS=1`)
+- Entry: `src/four-opencode-git.ts` — registers all 49 tools (75 with `FOUR_GIT_LEGACY_TOOLS=1`)
 - Tools: `src/tools/` — one file per tool; analysis tools export execute fns used by git_analyze dispatcher
 - Lib: `src/lib/` — git-utils.ts, gh-utils.ts, gh-reviews.ts, gitlab-utils.ts, forgejo-utils.ts, forge-hosts.ts, forgejo-reviews.ts, secrets.ts, plugin-log.ts, debug-logger.ts, diff-parse.ts, pr-agent-review.ts
 - Tests: `tests/` — bun-native

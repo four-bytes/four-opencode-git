@@ -1,5 +1,16 @@
 # HISTORY — four-opencode-git
 
+## 0.26.0 — GitLab issue close/reopen + CI pipelines, logs and retry (#156)
+- `forge_issue_close` supports GitLab: `PUT projects/<enc>/issues/<iid>` with `state_event: close`
+  or `reopen` (`reopen: true`, GitLab only; other forges return a not-supported line). The optional
+  comment is posted first; a failed comment leaves the state unchanged; `not_planned` is a plain close.
+- `forge_ci_runs` lists GitLab pipelines (`&ref=`, or an MR's via `pr`), maps final states to
+  `completed`, sorts newest first and caps at 5 pages of 100. `forge_ci_log` reads pipeline detail,
+  jobs (`stage: name`, 10 pages of 100) and traces via `gitlabApiText` (404 prints the no-log line).
+- New `forge_ci_retry` (GitLab only, mutating/`--allow-write`) POSTs `projects/<enc>/jobs/<job>/retry`
+  and prints the new job id/name/status/url.
+- Counts: 48 default (19 read-only, 29 withheld), 74 legacy (31 read-only, 43 withheld).
+
 ## 0.25.1 — Per-repo GitLab token from a linked worktree (#157)
 - `src/lib/gitlab-utils.ts` resolves the main worktree root via
   `git rev-parse --git-common-dir` (its parent, relative output resolved against `cwd`,

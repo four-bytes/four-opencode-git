@@ -14,6 +14,8 @@ import {
   normalizeGhRun,
   shortRef,
 } from '../lib/forge-ci';
+import { getGitLabConfig, decodeGitlabProjectPath } from '../lib/gitlab-utils';
+import { CI_PIPELINE_PAGES, fetchGitlabPipelines } from '../lib/gitlab-ci';
 import { logDebugEvent } from '../lib/debug-logger';
 
 const DEFAULT_LIMIT = 10;
@@ -74,7 +76,7 @@ async function githubRuns(repo: string, f: CiRunFilter, cwd: string): Promise<Ci
 
 export const forgeCiRunsTool = tool({
   description:
-    'List the newest CI runs (GitHub Actions / Forgejo Actions) of the current repo regardless of forge, one line each: run number, id, workflow, event, ref, short sha, status/conclusion, start (UTC), duration, url. Filter by `workflow` (file name), `ref` (branch or tag), `sha` (prefix), `event`, `status` (status or conclusion, e.g. failure). Detects the forge from the origin remote (override with `backend`); GitLab is not supported. Read with forge_ci_log.',
+    'List the newest CI runs (GitHub Actions / Forgejo Actions / GitLab pipelines) of the current repo regardless of forge, one line each: run number, id, workflow, event, ref, short sha, status/conclusion, start (UTC), duration, url. Filter by `workflow` (file name), `ref` (branch or tag), `sha` (prefix), `event`, `status` (status or conclusion, e.g. failure). GitLab supports `ref` (sent as `&ref=`) and `pr` (merge request iid — lists that MR\'s pipelines); GitLab status mapping: success/failed/canceled/skipped become completed/success|failure|cancelled|skipped. Detects the forge from the origin remote (override with `backend`). Read with forge_ci_log.',
   args: {
     workflow: tool.schema.string().optional().describe('Workflow file name, e.g. "ci.yml"'),
     ref: tool.schema.string().optional().describe('Branch or tag name'),
@@ -84,6 +86,7 @@ export const forgeCiRunsTool = tool({
       .string()
       .optional()
       .describe('Status or conclusion: queued, in_progress, waiting, completed, success, failure, cancelled'),
+    pr: tool.schema.number().optional().describe('GitLab merge request iid — list that MR\'s pipelines instead (GitLab only)'),
     limit: tool.schema.number().optional().describe(`Runs to show (default ${DEFAULT_LIMIT}, max ${MAX_LIMIT})`),
     repo: tool.schema.string().optional().describe('Repo in owner/repo format (overrides detection target)'),
     backend: tool.schema.enum(['github', 'gitlab', 'forgejo']).describe('Force a backend').optional(),
@@ -97,6 +100,7 @@ export const forgeCiRunsTool = tool({
       status: (args.status as string | undefined)?.trim() || undefined,
     };
     const limit = Math.min(MAX_LIMIT, Math.max(1, Math.floor((args.limit as number | undefined) ?? DEFAULT_LIMIT)));
+    const pr = args.pr as number | undefined;
     const repoArg = args.repo as string | undefined;
     const backendOverride = args.backend as Backend | undefined;
     const cwd = ctx.directory;
@@ -104,15 +108,29 @@ export const forgeCiRunsTool = tool({
     logDebugEvent('forge_ci_runs.start', { ...filter, limit });
 
     try {
+      if (pr !== undefined && (!Number.isInteger(pr) || pr <= 0)) {
+        return 'Error: pr must be a positive merge request iid.';
+      }
       const resolved = await resolveForgeContext(cwd, { backend: backendOverride, repo: repoArg });
       if (!resolved.ok) return resolved.message;
       const { backend, repo } = resolved.ctx;
 
-      if (backend === 'gitlab') return 'GitLab pipelines are not supported yet.';
+      if (pr !== undefined && backend !== 'gitlab') return 'Error: pr is only supported on GitLab (lists pipelines of a merge request).';
 
       let runs: CiRun[];
       let note = '';
-      if (backend === 'forgejo') {
+      if (backend === 'gitlab') {
+        const cfg = getGitLabConfig(cwd);
+        if (!cfg.ok) return cfg.message;
+        const res = await fetchGitlabPipelines(
+          repo!,
+          { ref: filter.ref ? shortRef(filter.ref) : undefined, pr },
+          cfg.config
+        );
+        if (!res.ok) return res.error;
+        runs = res.runs;
+        if (res.capped) note = `\n  (pipeline list capped at the newest ${CI_PIPELINE_PAGES * 100} pipelines)`;
+      } else if (backend === 'forgejo') {
         const res = await forgejoRuns(repo!, cwd);
         if (res.error !== undefined) return res.error;
         runs = res.runs!;
@@ -123,10 +141,11 @@ export const forgeCiRunsTool = tool({
 
       const fetched = runs.length;
       const shown = filterRuns(runs, filter).slice(0, limit);
-      if (shown.length === 0 && fetched >= FETCH) {
+      if (backend !== 'gitlab' && shown.length === 0 && fetched >= FETCH) {
         note += `\n  (searched the newest ${FETCH} runs only)`;
       }
-      return formatRuns(backend, repo!, shown, note);
+      const displayRepo = backend === 'gitlab' ? decodeGitlabProjectPath(repo!) : repo!;
+      return formatRuns(backend, displayRepo, shown, note);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       logDebugEvent('forge_ci_runs.error', { error: msg });
