@@ -2,7 +2,7 @@
 // Copyright (c) 2025-2026 Four Bytes
 
 import { tool } from '@opencode-ai/plugin';
-import { forgeBranchApi, type ForgeBranchApi } from '../lib/forge-branches';
+import { forgeBranchApi, type ForgeBranchApi, type MergedHead } from '../lib/forge-branches';
 import { resolveForgeContext } from '../lib/forge-resolver';
 import {
   currentBranch,
@@ -34,6 +34,53 @@ async function mergedPrFor(api: ForgeBranchApi, sha: string): Promise<number | n
   const merged = await api.mergedHeads();
   if (!merged.ok) return null;
   return merged.value.heads.get(sha)?.find((h) => h.sha === sha)?.number ?? null;
+}
+
+/**
+ * Rebase-merge fallback (#164): the forge rewrote the head sha, so a same-repo merged
+ * PR/MR with exactly the same `sourceBranch` counts only when `tip` is a real commit
+ * and the branch's changed files are content-identical to the default branch. Any git
+ * failure or difference returns null (branch stays).
+ */
+async function verifiedSourceFallback(
+  api: ForgeBranchApi,
+  cwd: string,
+  branchName: string,
+  tip: string,
+  remote: string
+): Promise<number | null> {
+  if (!tip || tip.startsWith('-')) return null;
+  const merged = await api.mergedHeads();
+  if (!merged.ok) return null;
+  const candidates: MergedHead[] = [];
+  for (const list of merged.value.heads.values()) {
+    for (const head of list) {
+      if (head.sourceBranch === branchName) candidates.push(head);
+    }
+  }
+  if (candidates.length === 0) return null;
+  const def = await api.defaultBranch();
+  if (!def.ok) return null;
+  const remoteRef = `refs/remotes/${remote}/${def.value}`;
+  const localRef = `refs/heads/${def.value}`;
+  const target = (await refExists(cwd, remoteRef))
+    ? remoteRef
+    : (await refExists(cwd, localRef))
+      ? localRef
+      : null;
+  if (!target) return null;
+  if (!(await refExists(cwd, tip))) return null;
+  const baseRes = await git(['merge-base', tip, target], cwd);
+  if (!baseRes.ok) return null;
+  const base = baseRes.stdout.trim();
+  if (!base) return null;
+  const filesRes = await git(['diff', '--name-only', '-z', base, tip], cwd);
+  if (!filesRes.ok) return null;
+  const files = filesRes.stdout.split('\0').filter((f) => f !== '');
+  if (files.length === 0) return null;
+  const same = await git(['diff', '--quiet', tip, target, '--', ...files], cwd);
+  if (!same.ok) return null;
+  return candidates[0]!.number;
 }
 
 async function create(cwd: string, name: string, from: string, doSwitch: boolean): Promise<string> {
@@ -69,14 +116,20 @@ async function switchTo(cwd: string, name: string, remote: string): Promise<stri
   return `✗ git_branch switch: no branch ${name} (local or ${remote}/${name}) — fetch or create it first`;
 }
 
-async function deleteLocal(cwd: string, name: string, getApi: () => ReturnType<typeof forgeApi>): Promise<{ ok: boolean; text: string }> {
+async function deleteLocal(
+  cwd: string,
+  name: string,
+  remote: string,
+  getApi: () => ReturnType<typeof forgeApi>
+): Promise<{ ok: boolean; text: string }> {
   const plain = await git(['branch', '--delete', '--quiet', name], cwd);
   if (plain.ok) return { ok: true, text: 'locally (merged)' };
   // Not merged by ancestry (squash/rebase merge): only when the forge confirms a merged
   // PR/MR whose head commit is exactly this branch's tip — nothing unmerged is ever lost.
   const tip = (await git(['rev-parse', `refs/heads/${name}`], cwd)).stdout;
   const api = await getApi();
-  const pr = api.ok ? await mergedPrFor(api.api, tip) : null;
+  let pr = api.ok ? await mergedPrFor(api.api, tip) : null;
+  if (pr === null && api.ok) pr = await verifiedSourceFallback(api.api, cwd, name, tip, remote);
   if (pr === null || !api.ok) {
     return { ok: false, text: `${name} is not merged and no merged PR/MR has its head ${short(tip)} — nothing deleted` };
   }
@@ -113,17 +166,18 @@ async function deleteRemote(cwd: string, name: string, remote: string, api: Forg
   // (a rewound default branch would otherwise vouch for an unmerged branch).
   const refreshed = pr === null ? await fetchRemote(cwd, remote, def.value) : { ok: true as const };
   if (!refreshed.ok) return { ok: false, text: `cannot refresh ${remote}/${def.value}: ${refreshed.error}` };
+  const merged = pr ?? (await verifiedSourceFallback(api, cwd, name, branch.sha, remote));
   const contained =
-    pr === null &&
+    merged === null &&
     (await refExists(cwd, branch.sha)) &&
     (await git(['merge-base', '--is-ancestor', branch.sha, `refs/remotes/${remote}/${def.value}`], cwd)).ok;
-  if (pr === null && !contained) {
+  if (merged === null && !contained) {
     return { ok: false, text: `${name} on ${api.backend} is not merged (no merged PR/MR with head ${short(branch.sha)}, not in ${def.value})` };
   }
   const del = await api.deleteBranch(name);
   if (!del.ok) return { ok: false, text: `${api.backend} refused: ${del.error}` };
   await git(['update-ref', '-d', `refs/remotes/${remote}/${name}`], cwd);
-  return { ok: true, text: `on ${api.backend} (${pr !== null ? `merged as ${api.prRef(pr)}` : `contained in ${def.value}`})` };
+  return { ok: true, text: `on ${api.backend} (${merged !== null ? `merged as ${api.prRef(merged)}` : `contained in ${def.value}`})` };
 }
 
 /** Delete a branch with all git_branch guards; also used by git_post_merge_cleanup. */
@@ -147,7 +201,7 @@ export async function removeBranch(cwd: string, name: string, remoteToo: boolean
   const hasLocal = await localBranchExists(cwd, name);
   if (!hasLocal && !remoteToo) return `✗ git_branch delete: no local branch ${name}`;
   if (hasLocal) {
-    const local = await deleteLocal(cwd, name, getApi);
+    const local = await deleteLocal(cwd, name, remote, getApi);
     if (!local.ok) return `✗ git_branch delete: ${local.text}`;
     done.push(local.text);
   }
@@ -165,7 +219,7 @@ export async function removeBranch(cwd: string, name: string, remoteToo: boolean
 
 export const gitBranchTool = tool({
   description:
-    'Create, switch or delete a branch; one line of output. create: new branch from a ref (default HEAD), never tracking it; switch:true also checks it out. switch: local branch, or a new one tracking <remote>/<name>; refuses on uncommitted changes to tracked files. delete: never the current, a checked-out or a default branch (main/master/origin HEAD), never -D blindly — a branch not merged by ancestry is deleted only when the forge reports a merged PR/MR with exactly its head commit (squash/rebase merges). remote:true also deletes the branch on the forge (GitHub, GitLab, Forgejo via API with the configured host token) when a merged PR/MR has exactly its head commit or it is contained in the default branch; protected branches are refused.',
+    'Create, switch or delete a branch; one line of output. create: new branch from a ref (default HEAD), never tracking it; switch:true also checks it out. switch: local branch, or a new one tracking <remote>/<name>; refuses on uncommitted changes to tracked files. delete: never the current, a checked-out or a default branch (main/master/origin HEAD), never -D blindly — a branch not merged by ancestry is deleted only when the forge reports a merged PR/MR with exactly its head commit (squash/rebase merges), or for a rebase merge whose head sha changed when a same-repository merged PR/MR names the same source branch and the branch\'s changed files are content-identical to the default branch. remote:true also deletes the branch on the forge (GitHub, GitLab, Forgejo via API with the configured host token) when a merged PR/MR has exactly its head commit, the verified source-branch/content fallback matches, or it is contained in the default branch; protected branches are refused.',
   args: {
     action: tool.schema.enum(['create', 'switch', 'delete']).describe('create | switch | delete'),
     name: tool.schema.string().describe('Branch name'),

@@ -24,6 +24,8 @@ export interface MergedHead {
   number: number;
   /** Head commit the PR/MR was merged with (the source branch tip). */
   sha: string;
+  /** Source branch name, where the forge exposes it (missing/rewritten on some backends). */
+  sourceBranch?: string;
 }
 
 export type Result<T> = { ok: true; value: T } | { ok: false; error: string };
@@ -55,12 +57,14 @@ const ok = <T>(value: T): Result<T> => ({ ok: true, value });
 const fail = <T>(error: string): Result<T> => ({ ok: false, error });
 const msg = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
-function addHead(map: Map<string, MergedHead[]>, sha: unknown, number: unknown): void {
+function addHead(map: Map<string, MergedHead[]>, sha: unknown, number: unknown, sourceBranch?: unknown): void {
   if (typeof sha !== 'string' || sha === '') return;
   const n = Number(number);
   if (!Number.isFinite(n) || n <= 0) return;
+  const head: MergedHead = { number: n, sha };
+  if (typeof sourceBranch === 'string' && sourceBranch !== '') head.sourceBranch = sourceBranch;
   const list = map.get(sha) ?? [];
-  list.push({ number: n, sha });
+  list.push(head);
   map.set(sha, list);
 }
 
@@ -112,7 +116,7 @@ function githubApi(repo: string, cwd: string): ForgeBranchApi {
         for (const pr of prs) {
           // Only PRs known to come from this repository; unknown counts as a fork.
           if (pr?.isCrossRepository !== false) continue;
-          addHead(heads, pr?.headRefOid, pr?.number);
+          addHead(heads, pr?.headRefOid, pr?.number, pr?.headRefName);
         }
         return ok({ heads, truncated: prs.length >= GH_PR_LIMIT });
       } catch (err) {
@@ -195,7 +199,7 @@ function forgejoBranchApi(repo: string, cwd: string): Result<ForgeBranchApi> {
       for (const pr of list) {
         if (pr?.merged !== true) continue;
         if (!sameForgejoRepo(pr)) continue;
-        addHead(heads, pr?.head?.sha, pr?.number);
+        addHead(heads, pr?.head?.sha, pr?.number, pr?.head?.ref);
       }
       return ok({ heads, truncated: list.length >= FORGEJO_PAGES * FORGEJO_PAGE_SIZE });
     },
@@ -278,7 +282,7 @@ function gitlabBranchApi(project: string, cwd: string): Result<ForgeBranchApi> {
             : typeof mr?.diff_refs?.head_sha === 'string'
               ? mr.diff_refs.head_sha
               : '';
-        addHead(heads, sha, mr?.iid);
+        addHead(heads, sha, mr?.iid, mr?.source_branch);
       }
       return ok({ heads, truncated: r.value.truncated });
     },
