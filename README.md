@@ -114,8 +114,12 @@ and therefore runs on a dirty tree.
   out), `switch` (local branch, or a new one tracking `<remote>/<name>`; refuses tracked changes),
   `delete` (never the current, a checked-out or a default branch; `-d` only — a branch not merged
   by ancestry is deleted only when the forge reports a merged PR/MR with exactly its head, which
-  covers squash merges; `remote: true` also deletes it on the forge when a merged PR/MR has its
-  head or it is contained in the default branch after a fresh fetch of it; refuses a protected
+  covers squash merges, or for a rebase merge whose head sha changed when a same-repository merged
+  PR/MR names the same source branch and the branch's changed files are a non-empty set that is
+  content-identical to the default branch after a `git merge-base` check; otherwise it stays.
+  `remote: true` also deletes
+  it on the forge when a merged PR/MR has its head, the verified source-branch/content fallback
+  matches, or it is contained in the default branch after a fresh fetch of it; refuses a protected
   branch, the head of an open PR/MR, a branch missing from a truncated listing and a remote that is
   not the same repository as origin)
 - `git_worktree` — `add` (new branch from a ref, or an existing branch), `list`, `remove` (refuses
@@ -136,8 +140,10 @@ and therefore runs on a dirty tree.
   state, never a plain `--force`
 - `git_post_merge_cleanup` — after a merge: fetch `--prune`, switch to the default branch,
   fast-forward it, delete the merged branch with the `git_branch` rules (a squash-merged branch only
-  with a merged PR/MR of exactly its head); refuses a dirty tree and a default branch checked out in
-  another worktree; never resets or forces. `forge_pr_merge` points to it after a merge.
+  with a merged PR/MR of exactly its head; a rebase-merged branch whose head sha changed only when
+  the source-branch/content fallback verifies identical changed files); refuses a dirty tree and a
+  default branch checked out in another worktree; never resets or forces. `forge_pr_merge` points
+  to it after a merge.
 
 Protected branches (never committed to, pushed to or deleted): `main`, `master`, the remote's
 default branch, plus `FOUR_GIT_PROTECTED_BRANCHES` (comma-separated, e.g. `develop`). For commit,
