@@ -52,9 +52,15 @@ describe('forge_reaction_list', () => {
       12
     );
     expect(output).toBe(
-      'REACTIONS — #12 [gitlab]\n  eyes ×1 — @bot\n  white_check_mark ×2 — @alice, @bob\n  (total 3)'
+      'REACTIONS — MR !12 [gitlab]\n  eyes ×1 — @bot\n  white_check_mark ×2 — @alice, @bob\n  (total 3)'
     );
-    expect(formatGitlabReactionList([], 12)).toBe('REACTIONS — #12 [gitlab] — none');
+    expect(formatGitlabReactionList([], 12)).toBe('REACTIONS — MR !12 [gitlab] — none');
+    expect(formatGitlabReactionList([], 12, 'gitlab', 'issue')).toBe(
+      'REACTIONS — issue #12 [gitlab] — none'
+    );
+    expect(
+      formatGitlabReactionList([{ name: 'eyes', user: { username: 'bot' } }], 12, 'gitlab', 'mr', true)
+    ).toBe('REACTIONS — MR !12 [gitlab]\n  eyes ×1 — @bot\n  (total 1, truncated)');
   });
 });
 

@@ -7,6 +7,7 @@ import { logDebugEvent } from '../lib/debug-logger';
 import {
   evaluatePrAgentWait,
   formatPrWaitReview,
+  selectPrAgentStatusReaction,
   type PrAgentWaitOutcome,
   type PrAgentWaitState,
 } from '../lib/pr-agent-review';
@@ -47,17 +48,26 @@ async function pollPrAgent(
   if (!mrRes.ok) return { ok: false, error: `Failed to get MR !${pr}: ${mrRes.error}` };
   const headSha = mrHeadSha(mrRes.data);
   const reactionsRes = await gitlabApiPaged(`${base}/award_emoji`, config, { signal });
+  if (!reactionsRes.ok) {
+    return { ok: false, error: `Failed to read award emoji on !${pr}: ${reactionsRes.error}` };
+  }
+  const statusReaction = selectPrAgentStatusReaction(reactionsRes.items, botUser);
+  const status = statusReaction?.status ?? 'unknown';
+  if (status === 'skipped' || status === 'failed') {
+    return {
+      ok: true,
+      state: { status, headSha, active: 0, resolved: 0, securityConcerns: 'unknown', done: true },
+    };
+  }
   const notesRes = await gitlabApiPaged(
     `${base}/notes?sort=desc&order_by=created_at`,
     config,
     { signal }
   );
-  const state = evaluatePrAgentWait(
-    headSha,
-    reactionsRes.ok ? reactionsRes.items : [],
-    notesRes.ok ? notesRes.items : [],
-    botUser
-  );
+  if (!notesRes.ok) {
+    return { ok: false, error: `Failed to read review notes on !${pr}: ${notesRes.error}` };
+  }
+  const state = evaluatePrAgentWait(headSha, reactionsRes.items, notesRes.items, botUser);
   return { ok: true, state };
 }
 export const forgePrWaitReviewTool = tool({
@@ -78,7 +88,7 @@ export const forgePrWaitReviewTool = tool({
     const pr = args.pr as number;
     const intervalS =
       typeof args.interval_s === 'number' && Number.isFinite(args.interval_s)
-        ? Math.max(0, args.interval_s)
+        ? Math.max(1, args.interval_s)
         : 60;
     const timeoutS =
       typeof args.timeout_s === 'number' && Number.isFinite(args.timeout_s)
@@ -96,7 +106,7 @@ export const forgePrWaitReviewTool = tool({
       headSha: null,
       active: 0,
       resolved: 0,
-      securityConcerns: 'no',
+      securityConcerns: 'unknown',
       done: false,
     };
     const report = (outcome: PrAgentWaitOutcome): string =>
@@ -105,6 +115,7 @@ export const forgePrWaitReviewTool = tool({
     try {
       if (signal?.aborted) return report('aborted');
       const resolved = await resolveForgeContext(cwd, { backend: backendOverride, repo: repoArg, signal });
+      if (signal?.aborted) return report('aborted');
       if (!resolved.ok) return resolved.message;
       const { backend, repo } = resolved.ctx;
       if (backend !== 'gitlab') {
@@ -121,17 +132,29 @@ export const forgePrWaitReviewTool = tool({
         if (signal?.aborted) return report('aborted');
         if (!first && Date.now() - start >= timeoutMs) return report('timeout');
         first = false;
-        const poll = await pollPrAgent(project, pr, cfg.config, botUser, signal);
+        const remaining = timeoutMs - (Date.now() - start);
+        const deadline = new AbortController();
+        const deadlineTimer = setTimeout(() => deadline.abort(), Math.max(0, remaining));
+        const pollSignal = signal
+          ? AbortSignal.any([signal, deadline.signal])
+          : deadline.signal;
+        let poll: PollResult;
+        try {
+          poll = await pollPrAgent(project, pr, cfg.config, botUser, pollSignal);
+        } finally {
+          clearTimeout(deadlineTimer);
+        }
         if (signal?.aborted) return report('aborted');
+        if (deadline.signal.aborted) return report('timeout');
         if (!poll.ok) return poll.error;
         last = poll.state;
         if (last.done) {
           logDebugEvent('forge_pr_wait_review.done', { pr, status: last.status });
           return report('done');
         }
-        const remaining = timeoutMs - (Date.now() - start);
-        if (remaining <= 0) return report('timeout');
-        await sleep(Math.min(intervalMs, remaining), signal);
+        const waitRemaining = timeoutMs - (Date.now() - start);
+        if (waitRemaining <= 0) return report('timeout');
+        await sleep(Math.min(intervalMs, waitRemaining), signal);
         if (signal?.aborted) return report('aborted');
         if (Date.now() - start >= timeoutMs) return report('timeout');
       }

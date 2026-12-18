@@ -587,6 +587,7 @@ export interface GitLabPagedResult {
   status: number;
   items: any[];
   pages: number;
+  truncated: boolean;
   error?: string;
 }
 
@@ -600,22 +601,45 @@ export async function gitlabApiPaged(
   config: GitLabConfig,
   opts: GitLabPagedOptions = {}
 ): Promise<GitLabPagedResult> {
-  const perPage = opts.perPage ?? 100;
+  const rawPerPage = opts.perPage;
+  const perPage =
+    typeof rawPerPage === 'number' && Number.isFinite(rawPerPage)
+      ? Math.min(100, Math.max(1, Math.floor(rawPerPage)))
+      : 100;
   const maxPages = Math.max(1, opts.maxPages ?? 10);
   const items: any[] = [];
+  let lastStatus = 200;
   for (let page = 1; page <= maxPages; page++) {
     const sep = path.includes('?') ? '&' : '?';
     const result = await gitlabApi(`${path}${sep}per_page=${perPage}&page=${page}`, config, {
       signal: opts.signal,
     });
     if (!result.ok) {
-      return { ok: false, status: result.status, items, pages: page, error: result.error };
+      return {
+        ok: false,
+        status: result.status,
+        items,
+        pages: page,
+        truncated: false,
+        error: result.error,
+      };
     }
-    const pageItems = Array.isArray(result.data) ? result.data : [];
+    if (!Array.isArray(result.data)) {
+      return {
+        ok: false,
+        status: result.status,
+        items,
+        pages: page,
+        truncated: false,
+        error: `GitLab returned no list (page ${page}) — check GITLAB_HOST`,
+      };
+    }
+    lastStatus = result.status;
+    const pageItems = result.data;
     items.push(...pageItems);
     if (pageItems.length < perPage) {
-      return { ok: true, status: result.status, items, pages: page };
+      return { ok: true, status: result.status, items, pages: page, truncated: false };
     }
   }
-  return { ok: true, status: 200, items, pages: maxPages };
+  return { ok: true, status: lastStatus, items, pages: maxPages, truncated: true };
 }

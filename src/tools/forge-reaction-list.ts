@@ -35,15 +35,24 @@ export function formatReactionList(raw: unknown, issue: number, backend: string)
 /**
  * Format GitLab award emoji grouped by emoji name in first-occurrence order:
  *
- *   REACTIONS — #12 [gitlab]
+ *   REACTIONS — MR !12 [gitlab]
  *     eyes ×1 — @bot
  *     white_check_mark ×2 — @alice, @bob
  *     (total 3)
  *
  * Pure — exported for testing.
  */
-export function formatGitlabReactionList(raw: unknown, issue: number, backend = 'gitlab'): string {
-  const header = `REACTIONS — #${issue} [${backend}]`;
+export function formatGitlabReactionList(
+  raw: unknown,
+  issue: number,
+  backend = 'gitlab',
+  kind: 'mr' | 'issue' = 'mr',
+  truncated = false
+): string {
+  const header =
+    kind === 'mr'
+      ? `REACTIONS — MR !${issue} [${backend}]`
+      : `REACTIONS — issue #${issue} [${backend}]`;
   const all = Array.isArray(raw) ? raw : [];
   if (all.length === 0) return `${header} — none`;
 
@@ -62,7 +71,8 @@ export function formatGitlabReactionList(raw: unknown, issue: number, backend = 
     ([name, group]) =>
       `  ${name} ×${group.count} — ${group.users.map((user) => `@${user}`).join(', ')}`
   );
-  return [header, ...lines, `  (total ${all.length})`].join('\n');
+  const total = truncated ? `  (total ${all.length}, truncated)` : `  (total ${all.length})`;
+  return [header, ...lines, total].join('\n');
 }
 
 /** List GitLab award emoji on an MR (404 → issue endpoint), paged and bounded. */
@@ -70,12 +80,14 @@ async function listGitlabReactions(project: string, issueNum: number, cwd: strin
   const cfg = getGitLabConfig(cwd);
   if (!cfg.ok) return cfg.message;
   const base = `projects/${project}`;
+  let kind: 'mr' | 'issue' = 'mr';
   let result = await gitlabApiPaged(`${base}/merge_requests/${issueNum}/award_emoji`, cfg.config);
   if (!result.ok && result.status === 404) {
+    kind = 'issue';
     result = await gitlabApiPaged(`${base}/issues/${issueNum}/award_emoji`, cfg.config);
   }
   if (!result.ok) return `Error reading reactions on #${issueNum}: ${result.error}`;
-  return formatGitlabReactionList(result.items, issueNum, 'gitlab');
+  return formatGitlabReactionList(result.items, issueNum, 'gitlab', kind, result.truncated);
 }
 
 /** List reactions on a GitHub issue/PR (repo already resolved). */

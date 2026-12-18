@@ -3,7 +3,7 @@
 // pr-agent wait parsing/evaluation helpers (#158). Pure; never exposes the review body.
 export const PR_AGENT_REVIEW_MARKER = '<!-- pr-agent:review:full -->';
 export type PrAgentStatus = 'running' | 'clean' | 'findings' | 'skipped' | 'failed' | 'unknown';
-export type SecurityConcerns = 'yes' | 'no';
+export type SecurityConcerns = 'yes' | 'no' | 'unknown';
 const STATUS_BY_EMOJI: Record<string, PrAgentStatus> = {
   eyes: 'running',
   white_check_mark: 'clean',
@@ -12,12 +12,16 @@ const STATUS_BY_EMOJI: Record<string, PrAgentStatus> = {
   x: 'failed',
 };
 export function prAgentStatusFromEmoji(name: unknown): PrAgentStatus {
-  return typeof name === 'string' && STATUS_BY_EMOJI[name] ? STATUS_BY_EMOJI[name]! : 'unknown';
+  if (typeof name !== 'string') return 'unknown';
+  return Object.prototype.hasOwnProperty.call(STATUS_BY_EMOJI, name)
+    ? STATUS_BY_EMOJI[name]!
+    : 'unknown';
 }
 export interface StatusReaction {
   name: string;
   status: PrAgentStatus;
   user: string;
+  userBot: boolean;
   createdAt: string;
 }
 // Newest status emoji for bot_user (case-insensitive) when given, else any user.
@@ -31,8 +35,9 @@ export function selectPrAgentStatusReaction(reactions: unknown, botUser?: string
     if (status === 'unknown') continue;
     const user = typeof (raw as any)?.user?.username === 'string' ? (raw as any).user.username : '';
     if (wanted && user.toLowerCase() !== wanted) continue;
+    const userBot = (raw as any)?.user?.bot === true;
     const createdAt = typeof (raw as any)?.created_at === 'string' ? (raw as any).created_at : '';
-    if (!best || createdAt >= best.createdAt) best = { name, status, user, createdAt };
+    if (!best || createdAt >= best.createdAt) best = { name, status, user, userBot, createdAt };
   }
   return best;
 }
@@ -58,17 +63,21 @@ export interface PrAgentReviewNote {
   body: string;
   state: any;
   createdAt: string;
+  author: string;
 }
-export function selectPrAgentReviewNote(notes: unknown): PrAgentReviewNote | null {
+export function selectPrAgentReviewNote(notes: unknown, botUser?: string): PrAgentReviewNote | null {
   const list = Array.isArray(notes) ? notes : [];
+  const wanted = botUser?.trim().toLowerCase();
   let best: PrAgentReviewNote | null = null;
   for (const raw of list) {
     const body = (raw as any)?.body;
     if (!isPrAgentReviewNote(body)) continue;
     const state = parsePrAgentReviewState(body);
     if (!state) continue;
+    const author = typeof (raw as any)?.author?.username === 'string' ? (raw as any).author.username : '';
+    if (wanted && author.toLowerCase() !== wanted) continue;
     const createdAt = typeof (raw as any)?.created_at === 'string' ? (raw as any).created_at : '';
-    if (!best || createdAt >= best.createdAt) best = { body, state, createdAt };
+    if (!best || createdAt >= best.createdAt) best = { body, state, createdAt, author };
   }
   return best;
 }
@@ -88,9 +97,9 @@ export function countReviewFindings(state: unknown): { active: number; resolved:
   return { active, resolved };
 }
 export function securityConcernsFromBody(body: unknown): SecurityConcerns {
-  const text = typeof body === 'string' ? body : '';
-  if (/no security concerns identified/i.test(text)) return 'no';
-  if (/security concerns/i.test(text)) return 'yes';
+  if (typeof body !== 'string' || body.trim() === '') return 'unknown';
+  if (/no security concerns identified/i.test(body)) return 'no';
+  if (/security concerns/i.test(body)) return 'yes';
   return 'no';
 }
 export interface PrAgentWaitState {
@@ -109,9 +118,13 @@ export function evaluatePrAgentWait(
   notes: unknown,
   botUser?: string
 ): PrAgentWaitState {
-  const reaction = selectPrAgentStatusReaction(reactions, botUser);
+  const note = selectPrAgentReviewNote(notes, botUser);
+  const effectiveBot = botUser ?? (note?.author || undefined);
+  let reaction = selectPrAgentStatusReaction(reactions, effectiveBot);
+  if (!effectiveBot && !reaction) {
+    reaction = selectPrAgentStatusReaction(reactions);
+  }
   const status = reaction?.status ?? 'unknown';
-  const note = selectPrAgentReviewNote(notes);
   const stateSha = note ? reviewStateHeadSha(note.state) : null;
   const matching = stateSha !== null && currentHeadSha !== null && stateSha === currentHeadSha;
   const done = status !== 'running' && (status === 'skipped' || status === 'failed' || matching);

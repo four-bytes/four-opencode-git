@@ -4,11 +4,12 @@
 // #158: GitLab award emoji in forge_reaction_list and forge_pr_wait_review
 // against a fake GitLab (throwaway repo + secrets.env + stubbed fetch).
 import { afterAll, afterEach, beforeAll, describe, expect, it, mock } from 'bun:test';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { forgePrWaitReviewTool } from '../src/tools/forge-pr-wait-review';
 import { forgeReactionListTool } from '../src/tools/forge-reaction-list';
+import { gitlabApiPaged } from '../src/lib/gitlab-utils';
 import { evaluatePrAgentWait, securityConcernsFromBody, selectPrAgentStatusReaction } from '../src/lib/pr-agent-review';
 const REMOTE = 'git@gitlab.example.test:grp/proj.git';
 const BASE = 'https://gitlab.example.test/api/v4/projects/grp%2Fproj';
@@ -17,6 +18,7 @@ const HEAD = 'abcdef1234567890';
 const MARKER = '<!-- pr-agent:review:full -->';
 let previousXdg: string | undefined;
 let previousGitUtils: Record<string, unknown>;
+const tempDirs: string[] = [];
 beforeAll(() => {
   // Other test files mock `git-utils` process-wide; these tests read a real `origin`.
   previousGitUtils = require('../src/lib/git-utils');
@@ -39,6 +41,7 @@ afterAll(() => {
   mock.module('../src/lib/git-utils', () => ({ ...previousGitUtils }));
   if (previousXdg === undefined) delete process.env.XDG_CONFIG_HOME;
   else process.env.XDG_CONFIG_HOME = previousXdg;
+  for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 const realFetch = globalThis.fetch;
 afterEach(() => {
@@ -47,9 +50,11 @@ afterEach(() => {
 interface Answer { status?: number; json?: unknown }
 function setup(): { ctx: any } {
   const repo = mkdtempSync(join(tmpdir(), 'gl-wait-repo-'));
+  tempDirs.push(repo);
   Bun.spawnSync(['git', 'init', '-q'], { cwd: repo });
   Bun.spawnSync(['git', 'remote', 'add', 'origin', REMOTE], { cwd: repo });
   const xdg = mkdtempSync(join(tmpdir(), 'gl-wait-xdg-'));
+  tempDirs.push(xdg);
   mkdirSync(join(xdg, 'four-git'));
   writeFileSync(
     join(xdg, 'four-git', 'secrets.env'),
@@ -87,8 +92,8 @@ function reviewBody(
     : 'No security concerns identified';
   return `${MARKER}\n${security}\n<!-- pr-agent-review-state:v1 ${JSON.stringify(state)} -->`;
 }
-function note(body: string, createdAt = '2026-01-01T00:00:00Z') {
-  return { body, created_at: createdAt };
+function note(body: string, createdAt = '2026-01-01T00:00:00Z', author = 'pr-agent-bot') {
+  return { body, created_at: createdAt, author: { username: author } };
 }
 function emoji(name: string, user = 'pr-agent-bot', createdAt = '2026-01-01T00:00:00Z') {
   return { name, user: { username: user }, created_at: createdAt };
@@ -127,6 +132,15 @@ describe('pr-agent pure helpers', () => {
     expect(securityConcernsFromBody('No security concerns identified')).toBe('no');
     expect(securityConcernsFromBody('## Security concerns\nx')).toBe('yes');
     expect(securityConcernsFromBody('nothing')).toBe('no');
+    expect(securityConcernsFromBody(undefined)).toBe('unknown');
+    expect(securityConcernsFromBody(null)).toBe('unknown');
+    expect(securityConcernsFromBody('')).toBe('unknown');
+    expect(securityConcernsFromBody(42)).toBe('unknown');
+    const constructorEmoji = selectPrAgentStatusReaction(
+      [{ name: 'constructor', user: { username: 'bot' } }],
+      'bot'
+    );
+    expect(constructorEmoji).toBeNull();
     const picked = selectPrAgentStatusReaction(
       [
         emoji('eyes', 'other', '2026-01-01T00:03:00Z'),
@@ -162,7 +176,7 @@ describe('forge_pr_wait_review on GitLab', () => {
         notes: (_page, call) => [notes[Math.min(call - 1, notes.length - 1)]!],
       })
     );
-    const out = await forgePrWaitReviewTool.execute({ pr: 5, interval_s: 0.01, timeout_s: 2 }, ctx);
+    const out = await forgePrWaitReviewTool.execute({ pr: 5, interval_s: 1, timeout_s: 3 }, ctx);
     expect(out).toContain('— done after');
     expect(out).toContain('status=clean');
     expect(out).toContain('head=abcdef1');
@@ -185,7 +199,7 @@ describe('forge_pr_wait_review on GitLab', () => {
         notes: (_page, call) => [notes[Math.min(call - 1, notes.length - 1)]!],
       })
     );
-    const out = await forgePrWaitReviewTool.execute({ pr: 5, interval_s: 0.01, timeout_s: 2, bot_user: 'PR-AGENT-BOT' }, ctx);
+    const out = await forgePrWaitReviewTool.execute({ pr: 5, interval_s: 1, timeout_s: 3, bot_user: 'PR-AGENT-BOT' }, ctx);
     expect(out).toContain('— done after');
     expect(out).toContain('status=findings');
     expect(out).toContain('active=1');
@@ -198,12 +212,14 @@ describe('forge_pr_wait_review on GitLab', () => {
     const { ctx } = setup();
     const calls = stubFetch(routes({ awards: () => [emoji('x')], notes: () => [] }));
     const start = Date.now();
-    const out = await forgePrWaitReviewTool.execute({ pr: 5, interval_s: 10, timeout_s: 10 }, ctx);
+    const out = await forgePrWaitReviewTool.execute({ pr: 5, interval_s: 1, timeout_s: 3 }, ctx);
     expect(out).toContain('— done after');
     expect(out).toContain('status=failed');
     expect(out).toContain('head=abcdef1');
+    expect(out).toContain('security concerns=unknown');
     expect(Date.now() - start).toBeLessThan(1000);
     expect(calls.some((url) => url.includes('/award_emoji'))).toBe(true);
+    expect(calls.every((url) => !url.includes('/notes'))).toBe(true);
   });
   it('returns the last seen state on timeout', async () => {
     const { ctx } = setup();
@@ -213,10 +229,11 @@ describe('forge_pr_wait_review on GitLab', () => {
         notes: () => [{ body: 'Preparing review...', created_at: '2026-01-01T00:00:00Z' }],
       })
     );
-    const out = await forgePrWaitReviewTool.execute({ pr: 5, interval_s: 0.01, timeout_s: 0.05 }, ctx);
+    const out = await forgePrWaitReviewTool.execute({ pr: 5, interval_s: 1, timeout_s: 0.05 }, ctx);
     expect(out).toContain('— timeout after');
     expect(out).toContain('status=running');
     expect(out).toContain('head=abcdef1');
+    expect(out).toContain('security concerns=unknown');
     expect(out).not.toContain('done');
   });
   it('pages award emoji and notes across pages', async () => {
@@ -232,7 +249,7 @@ describe('forge_pr_wait_review on GitLab', () => {
           page === 1 ? fillerNotes : [note(reviewBody(HEAD, { resolved: 2 }))],
       })
     );
-    const out = await forgePrWaitReviewTool.execute({ pr: 5, interval_s: 0.01, timeout_s: 2 }, ctx);
+    const out = await forgePrWaitReviewTool.execute({ pr: 5, interval_s: 1, timeout_s: 3 }, ctx);
     expect(out).toContain('status=clean');
     expect(out).toContain('resolved=2');
     expect(calls.some((url) => url.includes('/award_emoji') && url.includes('page=2'))).toBe(true);
@@ -259,6 +276,57 @@ describe('forge_pr_wait_review on GitLab', () => {
     expect(out).toContain('head=abcdef1');
     expect(Date.now() - start).toBeLessThan(1000);
   });
+  it('bounds a hung request by timeout_s and reports timeout', async () => {
+    const { ctx } = setup();
+    globalThis.fetch = ((_url: string, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        const signal = init?.signal;
+        if (signal?.aborted) reject(new Error('aborted'));
+        else signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+      })) as unknown as typeof fetch;
+    const start = Date.now();
+    const out = await forgePrWaitReviewTool.execute({ pr: 5, interval_s: 1, timeout_s: 0.1 }, ctx);
+    expect(out).toContain('— timeout after');
+    expect(out).toContain('status=unknown');
+    expect(out).toContain('security concerns=unknown');
+    expect(Date.now() - start).toBeLessThan(1000);
+  });
+  it('ignores a newer human eyes when the bot left a clean review note', async () => {
+    const { ctx } = setup();
+    stubFetch(
+      routes({
+        awards: () => [
+          emoji('eyes', 'human', '2026-01-01T00:05:00Z'),
+          emoji('white_check_mark', 'pr-agent-bot', '2026-01-01T00:02:00Z'),
+        ],
+        notes: () => [note(reviewBody(HEAD, { resolved: 1 }), '2026-01-01T00:02:00Z')],
+      })
+    );
+    const out = await forgePrWaitReviewTool.execute({ pr: 5, interval_s: 1, timeout_s: 3 }, ctx);
+    expect(out).toContain('— done after');
+    expect(out).toContain('status=clean');
+    expect(out).toContain('resolved=1');
+  });
+  it('filters notes by bot_user so a newer attacker note is ignored', async () => {
+    const { ctx } = setup();
+    stubFetch(
+      routes({
+        awards: () => [emoji('white_check_mark')],
+        notes: () => [
+          note(reviewBody(HEAD, { resolved: 1 }), '2026-01-01T00:01:00Z'),
+          note(reviewBody(HEAD, { active: 9, concern: true }), '2026-01-01T00:05:00Z', 'attacker'),
+        ],
+      })
+    );
+    const out = await forgePrWaitReviewTool.execute(
+      { pr: 5, interval_s: 1, timeout_s: 3, bot_user: 'pr-agent-bot' },
+      ctx
+    );
+    expect(out).toContain('status=clean');
+    expect(out).toContain('active=0');
+    expect(out).toContain('resolved=1');
+    expect(out).toContain('security concerns=no');
+  });
 });
 describe('forge_reaction_list on GitLab', () => {
   it('pages >100 award emoji, groups users and falls back from MR to issue on 404', async () => {
@@ -273,7 +341,7 @@ describe('forge_reaction_list on GitLab', () => {
       })
     );
     const out = await forgeReactionListTool.execute({ issue: 12 }, ctx);
-    expect(out).toContain('REACTIONS — #12 [gitlab]');
+    expect(out).toContain('REACTIONS — issue #12 [gitlab]');
     expect(out).toContain('  eyes ×101 — @alice, @bob');
     expect(out).toContain('  white_check_mark ×1 — @alice');
     expect(out).toContain('(total 102)');
@@ -285,5 +353,32 @@ describe('forge_reaction_list on GitLab', () => {
     expect(
       calls.some((url) => url.includes('/issues/12/award_emoji') && url.includes('page=2'))
     ).toBe(true);
+  });
+  it('reports a clear error for a non-array award emoji response', async () => {
+    const { ctx } = setup();
+    stubFetch(routes({ issueAwards: () => ({ status: 200, json: { message: 'unexpected' } }) }));
+    const out = await forgeReactionListTool.execute({ issue: 12 }, ctx);
+    expect(out).toContain('GitLab returned no list');
+    expect(out).not.toContain('none');
+  });
+});
+describe('gitlabApiPaged', () => {
+  it('clamps perPage and flags truncation when maxPages is exhausted', async () => {
+    const items = Array.from({ length: 100 }, (_, i) => ({ id: i }));
+    const calls = stubFetch((url) =>
+      url.includes('/award_emoji') ? { json: items } : undefined
+    );
+    const cfg = { token: 't', host: 'https://gitlab.example.test' };
+    const path = 'projects/grp%2Fproj/merge_requests/5/award_emoji';
+    const clamped = await gitlabApiPaged(path, cfg, { maxPages: 1, perPage: 500 });
+    expect(calls[0]).toContain('per_page=100');
+    expect(clamped.ok).toBe(true);
+    expect(clamped.items.length).toBe(100);
+    expect(clamped.pages).toBe(1);
+    expect(clamped.truncated).toBe(true);
+    const nonFinite = await gitlabApiPaged(path, cfg, { maxPages: 1, perPage: Number.NaN });
+    expect(calls[1]).toContain('per_page=100');
+    expect(nonFinite.ok).toBe(true);
+    expect(nonFinite.truncated).toBe(true);
   });
 });

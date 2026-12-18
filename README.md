@@ -97,8 +97,7 @@ the `remote` line is omitted. Detached HEAD reports the 7-char short OID. Pass
 ### Git write tools (8) — #124, `--allow-write` only
 
 All eight are classified mutating: in read-only mode (the MCP default) they are not registered.
-the branch tools it belongs to
-and is not counted among the 28 forge-agnostic tools below.
+forge_branch_cleanup is a forge tool, but it is listed here with the branch tools it belongs to and is not counted among the 28 forge-agnostic tools below.
 `add`/`remove`/`delete`-style actions print one line; list output (`git_worktree list`,
 `forge_branch_cleanup`) is a header plus one line per entry. Each action refuses the states that
 are unsafe for it (see below) instead of guessing; `git_fetch` only touches remote-tracking refs
