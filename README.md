@@ -30,7 +30,7 @@ their Zod → JSON-Schema conversion must share one `zod` instance, otherwise ev
 | `--root <dir>` | **Mandatory for server mode.** Every tool's default working directory. Missing / not a directory → exit 2 on stderr. Not needed with `--help` or `--list-tools`. |
 | `--client <name>` | Client token profile: `claude` or `opencode` (default `opencode`). Also read from `FOUR_GIT_CLIENT` when the flag is absent; the explicit flag wins. Selects the fixed per-repo token directory `.local/<client>/` (`claude` → `.local/claude`, `opencode` → `.local/opencode`); there is no free path input and no fallback to the other client's directory. An invalid flag value is a usage error (exit 2); an invalid `FOUR_GIT_CLIENT` is a configuration error. |
 | `--read-only` | Default. Mutating tools are **not registered**, so they never appear in `tools/list`. |
-| `--allow-write` | Registers the mutating tools (issue/PR/label/reaction/milestone writes, workflow dispatch, repo archive, branch delete, and the git write tools: fetch, pull, branch, worktree, commit, push, post-merge cleanup, forge branch cleanup). |
+| `--allow-write` | Registers the mutating tools (issue/PR/label/reaction/milestone writes, workflow dispatch, CI job retry, repo archive, branch delete, and the git write tools: fetch, pull, branch, worktree, commit, push, post-merge cleanup, forge branch cleanup). |
 | `--list-tools` | Prints the tool list for the current mode and exits 0. |
 | `--help` | Usage, exit 0. |
 
@@ -51,13 +51,13 @@ argument; they receive the resolved absolute path.
 
 stdout carries JSON-RPC only in server mode; `--help` and `--list-tools` print their
 text to stdout and exit. Diagnostics go to stderr. `FOUR_GIT_LEGACY_TOOLS=1`
-also applies to the MCP entry (legacy profile: 73 tools instead of 47). Both counts
+also applies to the MCP entry (legacy profile: 74 tools instead of 48). Both counts
 are registry totals: read-only mode — the default — registers only the non-mutating
-ones (18 of 44, 30 of 70 with the legacy profile).
+ones (19 of 48, 31 of 74 with the legacy profile).
 `Tool.Result` is mapped to a single text block — `title`, `metadata` and
 `attachments` are dropped (no MCP channel for them on a call result).
 
-## Tools (47 default · 73 with legacy profile)
+## Tools (48 default · 74 with legacy profile)
 
 > **Legacy provider tools:** the provider-specific `gh_*`, `gitlab_*` and `forgejo_*` tools that
 > **duplicate** `forge_*` / `issue_list` (issue + PR create/list/view/close/comments/review/merge,
@@ -98,7 +98,7 @@ the `remote` line is omitted. Detached HEAD reports the 7-char short OID. Pass
 
 All eight are classified mutating: in read-only mode (the MCP default) they are not registered.
 `forge_branch_cleanup` is a forge tool, but it is listed here with the branch tools it belongs to
-and is not counted among the 27 forge-agnostic tools below.
+and is not counted among the 28 forge-agnostic tools below.
 `add`/`remove`/`delete`-style actions print one line; list output (`git_worktree list`,
 `forge_branch_cleanup`) is a header plus one line per entry. Each action refuses the states that
 are unsafe for it (see below) instead of guessing; `git_fetch` only touches remote-tracking refs
@@ -179,7 +179,7 @@ host gets no credentials. Network git commands are killed after 120 s.
   use it when a repo's issues live somewhere other than its forge. An unrecognised host
   returns `No issue backend for <host>.` as a plain string, not an error.
 
-### Forge-agnostic tools (27)
+### Forge-agnostic tools (28)
 
 Every `forge_*` tool detects GitHub, GitLab or Forgejo from `git remote get-url origin`;
 an optional `backend` overrides detection and `repo` overrides the detection target. Where a
@@ -191,7 +191,9 @@ entries (`limit`) and the pagination caps, which are marked when they cut; never
 
 - `forge_issue_close` — close an issue with an optional comment; GitHub reports zombie issues
   (merged PR, issue still open), Forgejo reports whether a merged PR references the issue.
-  GitLab → `not supported yet`
+  GitLab: close (`PUT issues/<iid>` `state_event: close`) and reopen (`reopen: true`,
+  `state_event: reopen`); the optional comment is posted first, and a failed comment leaves
+  the issue unchanged (`not_planned` is a plain close there)
 - `forge_issue_create` — create an issue on GitHub/Forgejo/GitLab; validates labels first (any
   unknown label aborts before anything is created); assignees are GitHub-only and `milestone`
   (title or id) is GitHub/Forgejo-only
@@ -247,15 +249,22 @@ entries (`limit`) and the pagination caps, which are marked when they cut; never
   branch, `inputs` are string key/values. Returns the run id + link when the API returns one, else
   a link to the workflow's runs. Forgejo token needs `write:repository`; GitHub `actions: write`.
   GitLab → not supported. Mutating: only registered with `--allow-write`
-- `forge_ci_runs` — newest CI runs (GitHub Actions / Forgejo Actions), one line each: run number, id,
-  workflow, event, ref, short sha, status/conclusion, start (UTC), duration, url. Filters: `workflow`,
-  `ref`, `sha` (prefix), `event`, `status` (status or conclusion), `limit` (default 10, max 50).
-  Forgejo filters client-side over the newest 50 runs (`actions/runs`, `actions/tasks` fallback)
+- `forge_ci_runs` — newest CI runs (GitHub Actions / Forgejo Actions / GitLab pipelines), one
+  line each: run number, id, workflow, event, ref, short sha, status/conclusion, start (UTC),
+  duration, url. Filters: `workflow`, `ref`, `sha` (prefix), `event`, `status` (status or
+  conclusion), `limit` (default 10, max 50). Forgejo filters client-side over the newest 50
+  runs (`actions/runs`, `actions/tasks` fallback). GitLab lists pipelines (`&ref=` when `ref`
+  is given) or an MR's pipelines with `pr` (MR iid); success/failed/canceled/skipped map to
+  completed/success|failure|cancelled|skipped, bounded to 5 pages of 100
 - `forge_ci_log` — one run by id: run line, jobs with state (GitHub: failed steps), then the log tail
   of the failed jobs (or `job`, else the last job): error lines first, last `tail` lines (default 80,
   max 400), timestamps/ANSI stripped, 16 000 chars per job. Forgejo 17+ reads jobs and logs via
   `actions/runs/{id}/jobs` + `actions/jobs/{id}/logs`; on 15.x the tool shows the job states (from
-  `actions/tasks`) and the run link. GitLab → not supported
+  `actions/tasks`) and the run link. GitLab `run` is a pipeline id: pipeline detail, jobs (10
+  pages of 100) and job trace tails; a 404 trace means a running job has no log yet
+- `forge_ci_retry` — **starts** a new attempt of a GitLab job (`POST projects/<enc>/jobs/<job>/retry`)
+  and prints the new job id, name, status and url; GitLab only (GitHub/Forgejo report not supported
+  yet). `job` is a job id printed by `forge_ci_log`. Mutating: only registered with `--allow-write`
 - `forge_milestone_list` — milestones one line each: id, title, state, due date, open/closed issue
   counts, description head; `state` open (default) / closed / all. With `milestone` (title or id)
   it lists that milestone's issues instead (`state` default all; GitHub filters out PRs). The id is

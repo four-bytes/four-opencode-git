@@ -134,9 +134,9 @@ describe('forge-ci helpers', () => {
     expect(toolAccess('forge_ci_log')).toBe('read-only');
   });
 
-  it('reports GitLab as not supported', async () => {
-    expect(await forgeCiRunsTool.execute({ backend: 'gitlab', repo: 'g/p' }, ctx('/tmp'))).toContain('not supported');
-    expect(await forgeCiLogTool.execute({ run: 1, backend: 'gitlab', repo: 'g/p' }, ctx('/tmp'))).toContain('not supported');
+  it('rejects pr on non-GitLab backends and marks retry as mutating', async () => {
+    expect(await forgeCiRunsTool.execute({ pr: 5, backend: 'github', repo: 'a/b' }, ctx('/tmp'))).toContain('only supported on GitLab');
+    expect(toolAccess('forge_ci_retry')).toBe('mutating');
   });
 });
 

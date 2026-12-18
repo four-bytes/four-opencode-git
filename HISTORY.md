@@ -1,5 +1,16 @@
 # HISTORY — four-opencode-git
 
+## 0.25.0 — GitLab issue close/reopen + CI pipelines, logs and retry (#156)
+- `forge_issue_close` supports GitLab: `PUT projects/<enc>/issues/<iid>` with `state_event: close`
+  or `reopen` (`reopen: true`, GitLab only; other forges return a not-supported line). The optional
+  comment is posted first; a failed comment leaves the state unchanged; `not_planned` is a plain close.
+- `forge_ci_runs` lists GitLab pipelines (`&ref=`, or an MR's via `pr`), maps final states to
+  `completed`, sorts newest first and caps at 5 pages of 100. `forge_ci_log` reads pipeline detail,
+  jobs (`stage: name`, 10 pages of 100) and traces via `gitlabApiText` (404 prints the no-log line).
+- New `forge_ci_retry` (GitLab only, mutating/`--allow-write`) POSTs `projects/<enc>/jobs/<job>/retry`
+  and prints the new job id/name/status/url.
+- Counts: 48 default (19 read-only), 74 legacy (31 read-only); MCP read-only withholds 29.
+
 ## 0.24.0 — GitLab merge permission on protected branches (#154)
 - `forge_pr_merge` on GitLab now reads the target branch protection
   (`GET projects/<enc>/protected_branches/<branch>`) and the token role from

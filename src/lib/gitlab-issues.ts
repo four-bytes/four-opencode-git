@@ -258,3 +258,39 @@ export async function createGitlabIssueComment(
   const url = typeof result.data?.web_url === 'string' ? result.data.web_url : '';
   return `✓ Comment posted on #${issueNum}${url ? `\n  ${url}` : ''}`;
 }
+
+// ────────────────────────────────────────────────────────────────
+// Issue close / reopen
+// ────────────────────────────────────────────────────────────────
+
+/**
+ * Close or reopen a GitLab issue (`projectId` is url-encoded). The optional
+ * comment is posted FIRST — when posting fails the state is left unchanged.
+ */
+export async function changeGitlabIssueState(
+  projectId: string,
+  issueNum: number,
+  action: 'close' | 'reopen',
+  comment: string | undefined,
+  cwd: string
+): Promise<string> {
+  const cfg = getGitLabConfig(cwd);
+  if (!cfg.ok) return cfg.message;
+  const verb = action === 'reopen' ? 'Reopened' : 'Closed';
+
+  if (comment) {
+    const posted = await gitlabApi(`projects/${projectId}/issues/${issueNum}/notes`, cfg.config, {
+      method: 'POST',
+      body: { body: comment },
+    });
+    if (!posted.ok) return `Error posting comment on #${issueNum}: ${posted.error} — state not changed`;
+  }
+
+  const result = await gitlabApi(`projects/${projectId}/issues/${issueNum}`, cfg.config, {
+    method: 'PUT',
+    body: { state_event: action },
+  });
+  if (!result.ok) return `Error ${action === 'reopen' ? 'reopening' : 'closing'} issue #${issueNum}: ${result.error}`;
+
+  return `✓ ${verb} issue #${issueNum}${comment ? ' with comment' : ''}`;
+}

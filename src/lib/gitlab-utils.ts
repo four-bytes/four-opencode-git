@@ -575,3 +575,54 @@ export async function gitlabApi(
     };
   }
 }
+
+export interface GitLabApiTextResult {
+  ok: boolean;
+  status: number;
+  text: string;
+  error?: string;
+}
+
+/**
+ * GET a GitLab endpoint that answers plain text (a job trace). Same host-bound
+ * token, `redirect: 'manual'` and signal handling as {@link gitlabApi}; the
+ * token is never included in an error message.
+ */
+export async function gitlabApiText(
+  path: string,
+  config: GitLabConfig,
+  init?: Pick<GitLabApiInit, 'signal' | 'timeoutMs'>
+): Promise<GitLabApiTextResult> {
+  const url = `${config.host}/api/v4/${path}`;
+  try {
+    const opts: RequestInit = {
+      method: 'GET',
+      headers: { 'PRIVATE-TOKEN': config.token, Accept: 'text/plain' },
+      redirect: 'manual',
+    };
+    const signals = [
+      init?.signal,
+      init?.timeoutMs !== undefined ? AbortSignal.timeout(init.timeoutMs) : undefined,
+    ].filter((s): s is AbortSignal => s !== undefined);
+    if (signals.length > 0) opts.signal = signals.length === 1 ? signals[0] : AbortSignal.any(signals);
+
+    const response = await fetch(url, opts);
+    if (response.status >= 300 && response.status < 400) {
+      return {
+        ok: false,
+        status: response.status,
+        text: '',
+        error: `HTTP ${response.status} redirect to ${response.headers.get('location') ?? '?'} not followed — fix GITLAB_HOST`,
+      };
+    }
+    const text = await response.text().catch(() => '');
+    return {
+      ok: response.ok,
+      status: response.status,
+      text: response.ok ? text : '',
+      error: response.ok ? undefined : `HTTP ${response.status}`,
+    };
+  } catch (err) {
+    return { ok: false, status: 0, text: '', error: err instanceof Error ? err.message : String(err) };
+  }
+}
