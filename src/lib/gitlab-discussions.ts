@@ -20,7 +20,7 @@ import {
   type ReviewThread,
   type ThreadFilter,
 } from './review-threads';
-import { getGitLabConfig, gitlabApi, type GitLabConfig } from './gitlab-utils';
+import { getGitLabConfig, gitlabApi, type GitLabApiInit, type GitLabConfig } from './gitlab-utils';
 
 /** Pages of 100 discussions; a MR with more than this is reported as truncated. */
 export const GITLAB_DISCUSSION_PAGES = 10;
@@ -231,13 +231,15 @@ export function formatGitlabThreads(
 export async function fetchGitlabDiscussions(
   project: string,
   iid: number,
-  config: GitLabConfig
+  config: GitLabConfig,
+  init?: Pick<GitLabApiInit, 'signal' | 'timeoutMs'>
 ): Promise<{ ok: true; discussions: any[]; truncated: boolean } | { ok: false; error: string }> {
   const discussions: any[] = [];
   for (let page = 1; page <= GITLAB_DISCUSSION_PAGES; page++) {
     const result = await gitlabApi(
       `projects/${gitlabProjectPath(project)}/merge_requests/${iid}/discussions?per_page=100&page=${page}`,
-      config
+      config,
+      init
     );
     if (!result.ok) return { ok: false, error: result.error ?? `HTTP ${result.status}` };
     // A 200 with a non-array body (login page, wrong API subpath, unparseable JSON) is an error,

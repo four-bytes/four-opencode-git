@@ -12,7 +12,7 @@ const METHODS = ['squash', 'merge', 'rebase', 'rebase-merge', 'fast-forward-only
 
 export const forgePrMergeTool = tool({
   description:
-    'Merge a PR on the current repo regardless of forge (default: squash + delete branch). Detects GitHub/Forgejo/GitLab from the origin remote (override with `backend`). Refuses when the PR is not open, conflicting, blocked, or has an open human review thread. GitHub supports squash, merge or rebase; GitLab supports merge (project merge method decides), squash (only when the project allows it) and fast-forward-only, with project settings mapped to clear errors; `rebase: true` runs PUT …/rebase for GitLab when fast-forward/semi-linear needs it.',
+    'Merge a PR on the current repo regardless of forge (default: squash + delete branch). Detects GitHub/Forgejo/GitLab from the origin remote (override with `backend`). Refuses when the PR is not open, conflicting, blocked, or has an open human review thread. GitHub supports squash, merge or rebase; GitLab supports merge (project merge method decides), squash (only when the project allows it) and fast-forward-only, with project settings mapped to clear errors; `rebase: true` runs PUT …/rebase for GitLab when fast-forward/semi-linear needs it and waits for the async rebase (up to ~60s), reporting `merge_error` on failure.',
   args: {
     pr: tool.schema.number().describe('PR number to merge'),
     method: tool.schema.enum(METHODS).describe('Merge style (default: squash)').optional(),
@@ -22,7 +22,7 @@ export const forgePrMergeTool = tool({
     rebase: tool.schema
       .boolean()
       .optional()
-      .describe('GitLab only: rebase the MR branch on the target (PUT …/rebase) when fast-forward/semi-linear needs it (default: false)'),
+      .describe('GitLab only: rebase the MR branch on the target (PUT …/rebase) when fast-forward/semi-linear needs it and wait for the async rebase (default: false)'),
     repo: tool.schema.string().optional().describe('Repo in owner/repo format (overrides detection target)'),
     backend: tool.schema.enum(['github', 'gitlab', 'forgejo']).describe('Force a backend').optional(),
   },
@@ -36,10 +36,14 @@ export const forgePrMergeTool = tool({
     const backendOverride = args.backend as Backend | undefined;
     const cwd = ctx.directory;
 
+    const signal =
+      (ctx as { abort?: AbortSignal; signal?: AbortSignal }).abort ??
+      (ctx as { signal?: AbortSignal }).signal;
+
     logDebugEvent('forge_pr_merge.start', { pr, method, deleteBranch });
 
     try {
-      const resolved = await resolveForgeContext(cwd, { backend: backendOverride, repo });
+      const resolved = await resolveForgeContext(cwd, { backend: backendOverride, repo, signal });
       if (!resolved.ok) return resolved.message;
       const { backend, repo: target } = resolved.ctx;
 
@@ -57,7 +61,8 @@ export const forgePrMergeTool = tool({
           message,
           deleteBranch,
           cwd,
-          args.rebase === true
+          args.rebase === true,
+          { signal }
         );
         return `[${backend}] ${output}`;
       }

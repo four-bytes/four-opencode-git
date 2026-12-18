@@ -198,10 +198,10 @@ describe('mcp failure semantics (#114)', () => {
         text: 'No GitLab token for gitlab.example.invalid (set GITLAB_TOKEN_EXAMPLE)',
         isError: true,
       },
-      // src/tools/forge-issue-close.ts:42 — provider surface, starts with `GitLab `
+      // src/tools/forge-pr-close.ts:35 — provider surface, starts with `GitLab `
       {
         where: 'GitLab unsupported operation',
-        text: 'GitLab issue close is not supported yet.',
+        text: 'GitLab merge-request close is not supported yet.',
         isError: true,
       },
       // Counter-examples: the call delivered what was asked, so it stays a
