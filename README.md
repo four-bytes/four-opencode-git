@@ -261,7 +261,7 @@ entries (`limit`) and the pagination caps, which are marked when they cut; never
   max 400), timestamps/ANSI stripped, 16 000 chars per job. Forgejo 17+ reads jobs and logs via
   `actions/runs/{id}/jobs` + `actions/jobs/{id}/logs`; on 15.x the tool shows the job states (from
   `actions/tasks`) and the run link. GitLab `run` is a pipeline id: pipeline detail, jobs (10
-  pages of 100) and job trace tails; a 404 trace means a running job has no log yet
+  pages of 100) and job trace tails; a 404 trace means no trace is available or the job was not found
 - `forge_ci_retry` — **starts** a new attempt of a GitLab job (`POST projects/<enc>/jobs/<job>/retry`)
   and prints the new job id, name, status and url; GitLab only (GitHub/Forgejo report not supported
   yet). `job` is a job id printed by `forge_ci_log`. Mutating: only registered with `--allow-write`

@@ -612,6 +612,7 @@ export async function gitlabApiText(
 
     const response = await fetch(url, opts);
     if (response.status >= 300 && response.status < 400) {
+      if (response.body) await response.body.cancel().catch(() => undefined);
       return {
         ok: false,
         status: response.status,
@@ -620,6 +621,7 @@ export async function gitlabApiText(
       };
     }
     if (!response.ok) {
+      if (response.body) await response.body.cancel().catch(() => undefined);
       return { ok: false, status: response.status, text: '', error: `HTTP ${response.status}` };
     }
 

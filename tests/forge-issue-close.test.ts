@@ -83,7 +83,7 @@ describe('forge_issue_close — GitLab', () => {
   });
 
   it('reports that the comment was posted when the state PUT fails', async () => {
-    stubFetch((url, method) =>
+    const calls = stubFetch((url, method) =>
       method === 'POST' && url === `${API}/issues/10/notes`
         ? new Response('{"id":3}', { status: 201 })
         : method === 'PUT' && url === `${API}/issues/10`
@@ -92,5 +92,9 @@ describe('forge_issue_close — GitLab', () => {
     const out = await run(newCtx(), { issue: 10, comment: 'fix this' });
     expect(out).toContain('Error closing issue #10: 500 Internal Server Error');
     expect(out).toContain('comment was posted; state update not confirmed');
+    expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
+      `POST ${API}/issues/10/notes`,
+      `PUT ${API}/issues/10`,
+    ]);
   });
 });

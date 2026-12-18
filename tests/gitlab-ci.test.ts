@@ -7,7 +7,7 @@ import { forgeCiLogTool } from '../src/tools/forge-ci-log';
 import { forgeCiRetryTool } from '../src/tools/forge-ci-retry';
 import { toolAccess } from '../src/mcp/adapter';
 import { cleanupGitlabFixtures, HOST, gitlabCtx, installRealGit, realFetch, stubFetch } from './gitlab-fixture';
-import { gitlabApiText } from '../src/lib/gitlab-utils';
+import { gitlabApiText, GITLAB_TRACE_MAX_CHARS } from '../src/lib/gitlab-utils';
 
 const PROJECT = 'session-v2%2Fpr-agent';
 const API = `${HOST}/api/v4/projects/${PROJECT}`;
@@ -166,15 +166,26 @@ describe('forge_ci_runs / forge_ci_log — GitLab', () => {
   });
 
   it('says job membership is unknown when the GitLab job list is capped', async () => {
-    const page = Array.from({ length: 100 }, (_, i) => ({
-      id: i + 1, name: `j${i + 1}`, stage: 'test', status: 'success',
-    }));
-    stubFetch((url) => url === `${API}/pipelines/102` ? pipeline(102, 12, 'success')
-      : url.startsWith(`${API}/pipelines/102/jobs?per_page=100&page=`) ? page
-        : { message: 'unexpected request' });
-    const out = String(await log(newCtx(), { run: 102, job: 999 }));
+    const pageFor = (page: number) => Array.from({ length: 100 }, (_, i) => {
+      const id = (page - 1) * 100 + i + 1;
+      return { id, name: `j${id}`, stage: 'test', status: 'success' };
+    });
+    const calls = stubFetch((url) => {
+      const match = url.match(/\/pipelines\/102\/jobs\?per_page=100&page=(\d+)$/);
+      if (url === `${API}/pipelines/102`) return pipeline(102, 12, 'success');
+      if (match) {
+        const page = Number(match[1]);
+        return page >= 1 && page <= 10 ? pageFor(page) : Response.json({ message: '404 Not found' }, { status: 404 });
+      }
+      return { message: 'unexpected request' };
+    });
+    const out = String(await log(newCtx(), { run: 102, job: 1999 }));
     expect(out).toBe(
-      'Error: job 999 membership in run 102 is unknown — the job list is capped at the newest 1000 jobs.'
+      'Error: job 1999 membership in run 102 is unknown — the job list is capped at the newest 1000 jobs.'
+    );
+    expect(calls.filter((c) => c.url.includes('/pipelines/102/jobs?')).map((c) => c.url)).toEqual(
+      Array.from({ length: 10 }, (_, i) =>
+        `${API}/pipelines/102/jobs?per_page=100&page=${i + 1}`)
     );
   });
 });
@@ -202,9 +213,12 @@ describe('gitlabApiText', () => {
 
   it('sends PRIVATE-TOKEN, does not follow redirects and never leaks the token', async () => {
     let seen: RequestInit | undefined;
+    let cancelled = false;
     globalThis.fetch = (async (_url: string, init?: RequestInit) => {
       seen = init;
-      return new Response(null, { status: 302, headers: { location: 'https://evil.example/' } });
+      return new Response(new ReadableStream({ cancel() { cancelled = true; } }), {
+        status: 302, headers: { location: 'https://evil.example/' },
+      });
     }) as unknown as typeof fetch;
     const res = await gitlabApiText('projects/x/jobs/1/trace', config);
     expect(seen?.headers).toEqual({ 'PRIVATE-TOKEN': 'secret-token', Accept: 'text/plain' });
@@ -213,6 +227,7 @@ describe('gitlabApiText', () => {
     expect(res.status).toBe(302);
     expect(res.error).toContain('redirect to https://evil.example/ not followed');
     expect(res.error).not.toContain('secret-token');
+    expect(cancelled).toBe(true);
   });
 
   it('returns the text on 200 and aborts on timeoutMs', async () => {
@@ -239,8 +254,9 @@ describe('gitlabApiText', () => {
     globalThis.fetch = (async () => new Response(body, { status: 200 })) as unknown as typeof fetch;
     const res = await gitlabApiText('projects/x/jobs/1/trace', config);
     expect(res.ok).toBe(true);
-    expect(res.text.length).toBeLessThan(70_000);
-    expect(res.text).toContain('trace truncated to the last 64000 characters');
+    const marker = `… (trace truncated to the last ${GITLAB_TRACE_MAX_CHARS} characters)\n`;
+    expect(res.text).toBe(`${marker}${body.slice(-GITLAB_TRACE_MAX_CHARS)}`);
+    expect(res.text.length).toBe(marker.length + GITLAB_TRACE_MAX_CHARS);
     expect(res.text.endsWith('END-MARKER\n')).toBe(true);
     expect(res.text).not.toContain('EARLY-MARKER');
   });
@@ -260,5 +276,16 @@ describe('gitlabApiText', () => {
     expect(await gitlabApiText('projects/x/jobs/1/trace', config)).toEqual({
       ok: false, status: 500, text: '', error: 'HTTP 500',
     });
+  });
+
+  it('cancels an error response body so the connection can be reused', async () => {
+    let cancelled = false;
+    globalThis.fetch = (async () => new Response(new ReadableStream({
+      cancel() { cancelled = true; },
+    }), { status: 500 })) as unknown as typeof fetch;
+    expect(await gitlabApiText('projects/x/jobs/1/trace', config)).toEqual({
+      ok: false, status: 500, text: '', error: 'HTTP 500',
+    });
+    expect(cancelled).toBe(true);
   });
 });
