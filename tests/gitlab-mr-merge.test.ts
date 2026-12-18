@@ -712,7 +712,7 @@ describe('forge_pr_merge on GitLab', () => {
       true,
       ctx.directory,
       true,
-      { rebasePollMs: 1, rebaseTimeoutMs: 40 }
+      { rebasePollMs: 1, rebaseTimeoutMs: 40, discussionTimeoutMs: 40 }
     );
 
     expect(discussionGets).toBe(2);

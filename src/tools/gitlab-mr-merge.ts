@@ -24,6 +24,8 @@ export type GitlabMergeMethod = (typeof METHODS)[number];
 export const GITLAB_REBASE_POLL_MS = 2000;
 /** Default maximum wait for GitLab's asynchronous rebase to finish (ms). */
 export const GITLAB_REBASE_TIMEOUT_MS = 60000;
+/** Default per-page timeout for GitLab discussions reads (ms). */
+export const GITLAB_DISCUSSIONS_TIMEOUT_MS = 60000;
 /** Consecutive failed rebase status polls tolerated before refusing. */
 const MAX_REBASE_POLL_FAILURES = 3;
 
@@ -32,6 +34,8 @@ export interface GitlabMrMergeOptions {
   rebasePollMs?: number;
   /** Maximum wait for the async rebase in ms (default 60000). */
   rebaseTimeoutMs?: number;
+  /** Per-page timeout for GitLab discussions reads in ms (default 60000). */
+  discussionTimeoutMs?: number;
   /** Abort the merge and polling with the caller's signal. */
   signal?: AbortSignal;
 }
@@ -274,6 +278,7 @@ export async function mergeGitlabMr(
   const signal = options.signal;
   const pollMs = options.rebasePollMs ?? GITLAB_REBASE_POLL_MS;
   const timeoutMs = options.rebaseTimeoutMs ?? GITLAB_REBASE_TIMEOUT_MS;
+  const discussionTimeoutMs = options.discussionTimeoutMs ?? GITLAB_DISCUSSIONS_TIMEOUT_MS;
 
   const first = await fetchGitlabMr(project, iid, config, signal);
   if (signal?.aborted) return mergeAbortedMessage(iid);
@@ -295,7 +300,10 @@ export async function mergeGitlabMr(
 
   // An open human thread blocks the merge regardless of project settings. If the
   // discussions cannot be read, refuse rather than merge blind.
-  const discussions = await fetchGitlabDiscussions(projectId, iid, config, { signal, timeoutMs });
+  const discussions = await fetchGitlabDiscussions(projectId, iid, config, {
+    signal,
+    timeoutMs: discussionTimeoutMs,
+  });
   if (!discussions.ok) return `✗ Could not read discussions of MR !${iid} — not merged.`;
   const threads = mapGitlabThreads(discussions.discussions);
   if (openHumanThreads(threads).length > 0) {
@@ -333,7 +341,10 @@ export async function mergeGitlabMr(
       return `✗ MR !${iid} still needs a rebase after the rebase request — check forge_pr_status and try again.`;
     }
 
-    const afterDiscussions = await fetchGitlabDiscussions(projectId, iid, config, { signal, timeoutMs });
+    const afterDiscussions = await fetchGitlabDiscussions(projectId, iid, config, {
+      signal,
+      timeoutMs: discussionTimeoutMs,
+    });
     if (!afterDiscussions.ok) {
       return `✗ Could not read discussions of MR !${iid} — not merged.`;
     }
