@@ -316,7 +316,9 @@ output is unchanged.
 - `gh_issue_list`, `gh_issue_close` (zombie detection)
 - `gh_issue_create` — create an issue; validates labels/assignees first, any unknown one aborts before the single POST
 - `gh_pr_comments` — conversation, review verdicts and inline comments (GraphQL `reviewThreads`), each with its full text; marks open human threads
-- `gh_branch_cleanup` (GitHub only, dry_run first — legacy, use `forge_branch_cleanup`), `gh_release_info`, `gh_bot_review`
+- `gh_branch_cleanup` (GitHub only, dry_run first — legacy, use `forge_branch_cleanup`), `gh_release_info`
+- `gh_bot_review` — parse AI bot reviews; cubic-dev-ai reads open inline review threads via
+  GraphQL (`path:line`, P1-P3, confidence, suggestion attached; resolved threads skipped)
 - `gh_issue_view` — issue detail: state, labels, full body, comment count
 - `gh_issue_edit` — edit an issue title/body (duplicate of `forge_issue_edit`)
 - `gh_pr_close` — close a PR without merging, with an optional comment

@@ -4,6 +4,7 @@
 import { tool } from '@opencode-ai/plugin';
 import { runGh, resolveRepo } from '../lib/gh-utils';
 import { logDebugEvent } from '../lib/debug-logger';
+import { fetchGhThreadData, mapGhThreads, type GhReviewThreadView } from '../lib/gh-reviews';
 
 // ────────────────────────────────────────────────────────────────
 // Types
@@ -18,6 +19,10 @@ export interface BotFinding {
   description: string;
   suggestion: string;
   actionable: boolean;
+  confidence?: number;
+  hasSuggestion?: boolean;
+  threadId?: string;
+  location?: string;
 }
 
 interface BotRawComment {
@@ -149,8 +154,8 @@ export function parseCubicDev(body: string): BotFinding[] {
       const line = parseInt(violationMatch[2]!, 10);
       const violationText = violationMatch[3]!.trim();
 
-      // Extract severity P1/P2 and description
-      const severityMatch = violationText.match(/^(P[12]):\s*(.*)/s);
+      // Extract severity P1/P2/P3 and description
+      const severityMatch = violationText.match(/^(P[123]):\s*(.*)/s);
       const severity = severityMatch ? severityMatch[1]! : 'P2';
       const description = severityMatch ? severityMatch[2]!.trim() : violationText;
 
@@ -167,6 +172,85 @@ export function parseCubicDev(body: string): BotFinding[] {
     }
   }
 
+  return findings;
+}
+
+/**
+ * Pure: one cubic-dev-ai inline review comment → structured finding (#161).
+ * Comment bodies carry HTML markers (`<!-- metadata:{"confidence":N} -->`), a
+ * leading `P1:`/`P2:`/`P3:` line, optional `<details>` and a ```suggestion fence.
+ */
+export function parseCubicInlineFinding(
+  body: string,
+  file: string,
+  line: number,
+  threadId?: string
+): BotFinding {
+  const severityMatch = body.match(/^P([123]):[^\S\r\n]*(.*)$/m);
+  let severity = 'P2';
+  let text = '';
+  if (severityMatch) {
+    severity = `P${severityMatch[1]}`;
+    const start = severityMatch.index! + severityMatch[0].length - severityMatch[2]!.length;
+    text = body.slice(start);
+  } else {
+    text = body.replace(/<!--[\s\S]*?-->/g, '').replace(/^\s+/, '');
+  }
+
+  // Finding text ends at a blank line, <details>, suggestion fence or next marker.
+  const stop = text.search(
+    /\r?\n\s*\r?\n|\r?\n\s*<details\b|\r?\n\s*```suggestion\b|\r?\n\s*<!--/
+  );
+  if (stop >= 0) text = text.slice(0, stop);
+  const description = text.replace(/\s+/g, ' ').trim();
+
+  let confidence: number | undefined;
+  const metadataMatch = body.match(/<!--\s*metadata:\s*([\s\S]*?)-->/);
+  if (metadataMatch) {
+    try {
+      const metadata = JSON.parse(metadataMatch[1]!.trim()) as { confidence?: unknown };
+      if (typeof metadata?.confidence === 'number') confidence = metadata.confidence;
+    } catch {
+      // Malformed metadata is ignored, never fatal.
+    }
+  }
+
+  const hasSuggestion = /```suggestion\b/.test(body);
+  let suggestion = '';
+  if (hasSuggestion) {
+    const suggestionMatch = body.match(/```suggestion[^\n]*\r?\n([\s\S]*?)```/);
+    if (suggestionMatch) suggestion = suggestionMatch[1]!.replace(/\s+$/, '');
+  }
+
+  return {
+    bot: 'cubic-dev-ai',
+    type: 'bug',
+    severity,
+    file,
+    line,
+    description,
+    suggestion,
+    actionable: true,
+    ...(confidence !== undefined ? { confidence } : {}),
+    hasSuggestion,
+    ...(threadId !== undefined ? { threadId } : {}),
+    location: `${file}:${line}`,
+  };
+}
+
+/**
+ * Pure: mapped GraphQL review threads → open cubic-dev-ai inline findings.
+ * Resolved threads are skipped; only threads rooted by cubic-dev-ai are read.
+ */
+export function collectCubicInlineFindings(threads: readonly GhReviewThreadView[]): BotFinding[] {
+  const findings: BotFinding[] = [];
+  for (const thread of threads) {
+    if (thread.isResolved) continue;
+    if (!thread.author.includes('cubic-dev-ai')) continue;
+    const first = thread.comments[0];
+    if (!first) continue;
+    findings.push(parseCubicInlineFinding(first.body, thread.path, thread.line ?? 0, thread.id));
+  }
   return findings;
 }
 
@@ -211,7 +295,7 @@ export function parseBotContent(body: string, username: string): BotFinding[] {
 
 export const ghBotReviewTool = tool({
   description:
-    'Parse AI bot review comments on a PR and extract structured, actionable findings. Reads reviews from coderabbitai, cubic-dev-ai, and dependabot bots. Use BEFORE fixing PR issues to understand what the bots found.',
+    'Parse AI bot review comments on a PR and extract structured, actionable findings. Reads coderabbitai/dependabot reviews and comments plus cubic-dev-ai open inline review threads via GraphQL (path:line, P1-P3, confidence, whether a suggestion is attached; resolved threads skipped). Use BEFORE fixing PR issues to understand what the bots found.',
 
   args: {
     pr: tool.schema.number().describe('PR number to check'),
@@ -277,6 +361,14 @@ export const ghBotReviewTool = tool({
       if (!Array.isArray(comments)) comments = [];
 
       const filterBot = (bot as string | undefined) || 'all';
+
+      // cubic-dev-ai inline findings live in GraphQL review threads (isResolved + full bodies).
+      if (filterBot === 'all' || 'cubic-dev-ai'.includes(filterBot)) {
+        const { pullRequest } = await fetchGhThreadData(resolvedRepo, pr, cwd);
+        const threads = mapGhThreads(pullRequest?.reviewThreads?.nodes);
+        findings.push(...collectCubicInlineFindings(threads));
+      }
+
       const allItems = [
         ...reviews.map((r) => ({ user: r.user, body: r.body ?? '' })),
         ...comments.map((c) => ({ user: c.user, body: c.body ?? '' })),
@@ -284,11 +376,9 @@ export const ghBotReviewTool = tool({
 
       for (const item of allItems) {
         const username = item.user?.login ?? '';
-        if (
-          !username.includes('coderabbitai') &&
-          !username.includes('cubic-dev-ai') &&
-          !username.includes('dependabot')
-        ) {
+        // cubic-dev-ai inline threads are the cubic source; skip REST copies/summaries.
+        if (username.includes('cubic-dev-ai')) continue;
+        if (!username.includes('coderabbitai') && !username.includes('dependabot')) {
           continue;
         }
         if (filterBot !== 'all' && !username.includes(filterBot)) continue;
@@ -297,13 +387,18 @@ export const ghBotReviewTool = tool({
         findings.push(...extracted);
       }
 
-      logDebugEvent('gh_bot_review.done', { pr, findings: findings.length });
+      const output = findings.map((finding) => ({
+        ...finding,
+        location: finding.location ?? `${finding.file}:${finding.line}`,
+      }));
 
-      if (findings.length === 0) {
+      logDebugEvent('gh_bot_review.done', { pr, findings: output.length });
+
+      if (output.length === 0) {
         return `No bot findings on PR #${pr}`;
       }
 
-      return JSON.stringify(findings, null, 2);
+      return JSON.stringify(output, null, 2);
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
       logDebugEvent('gh_bot_review.error', { error: msg });
