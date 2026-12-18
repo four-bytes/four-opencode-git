@@ -51,13 +51,13 @@ argument; they receive the resolved absolute path.
 
 stdout carries JSON-RPC only in server mode; `--help` and `--list-tools` print their
 text to stdout and exit. Diagnostics go to stderr. `FOUR_GIT_LEGACY_TOOLS=1`
-also applies to the MCP entry (legacy profile: 75 tools instead of 49). Both counts
+also applies to the MCP entry (legacy profile: 76 tools instead of 50). Both counts
 are registry totals: read-only mode — the default — registers only the non-mutating
-ones (20 of 49, 32 of 75 with the legacy profile).
+ones (20 of 50, 32 of 76 with the legacy profile).
 `Tool.Result` is mapped to a single text block — `title`, `metadata` and
 `attachments` are dropped (no MCP channel for them on a call result).
 
-## Tools (49 default · 75 with legacy profile)
+## Tools (50 default · 76 with legacy profile)
 
 > **Legacy provider tools:** the provider-specific `gh_*`, `gitlab_*` and `forgejo_*` tools that
 > **duplicate** `forge_*` / `issue_list` (issue + PR create/list/view/close/comments/review/merge,
@@ -132,8 +132,14 @@ and therefore runs on a dirty tree.
   `remote_name` must be the same repository as origin; `limit` caps deletions per run. Replaces `gh_branch_cleanup` (now legacy).
 - `git_commit` — `paths` (stages exactly those, new/changed/deleted, and commits only them), `all`
   (every tracked change) or what is staged; refuses a detached HEAD, a default/protected branch, an
-  unfinished merge/rebase and an empty commit; never adds a co-author or tool signature and refuses
-  a message carrying one; hooks run
+  unfinished rebase/cherry-pick/revert and an empty commit; during a merge it concludes it (stages
+  the resolutions, refuses open conflicts, git's merge message unless one is given); never adds a
+  co-author or tool signature and refuses a message carrying one; hooks run
+- `git_merge` — merges `ref` (e.g. `origin/main`) into the current feature branch with `--no-ff`,
+  the way to stay current without a force push; clean: the merge commit and its change; conflict:
+  the conflicted paths, the tree stays in the merge state, `git_commit` (paths or `all`) concludes
+  it after the files are fixed, `abort: true` aborts. Refuses a detached HEAD, a default/protected
+  branch, tracked changes and an unfinished merge/rebase; never a co-author or tool signature
 - `git_push` — the current branch to the same name on the remote (explicit refspec), sets the
   upstream; refuses a default/protected branch and a branch whose upstream is another branch (e.g.
   created tracking `origin/main`); `force: true` is `--force-with-lease` against the last fetched

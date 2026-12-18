@@ -140,7 +140,7 @@ describe('git_commit', () => {
     commit(work, 'a.txt', 'y side\n', 'y side');
     Bun.spawnSync(['git', 'merge', 'feat/x'], { cwd: work, env: ENV });
     expect(await run(gitCommitTool, { message: 'x', all: true }, work)).toBe(
-      '✗ git_commit feat/y: an unfinished merge is in progress — finish or abort it first'
+      '✗ git_commit feat/y: conflict markers left in a.txt — resolve them first'
     );
   });
 });

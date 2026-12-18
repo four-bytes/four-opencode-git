@@ -131,7 +131,7 @@ describe('mcp server over an in-memory transport', () => {
       expect(names).toContain('forge_pr_threads');
       expect(names).not.toContain('forge_ci_retry');
       expect(names.length).toBe(20);
-      expect(conn.built.skipped.length).toBe(29);
+      expect(conn.built.skipped.length).toBe(30);
 
       // Absent from tools/list, not merely rejected at call time.
       for (const mutating of [
@@ -147,6 +147,7 @@ describe('mcp server over an in-memory transport', () => {
         'git_worktree',
         'forge_branch_cleanup',
         'git_commit',
+        'git_merge',
         'git_push',
         'git_post_merge_cleanup',
       ]) {
@@ -231,7 +232,7 @@ describe('mcp server over an in-memory transport', () => {
       const { tools } = await conn.client.listTools();
       const names = tools.map((tool) => tool.name);
 
-      expect(names.length).toBe(49);
+      expect(names.length).toBe(50);
       for (const name of ['git_fetch', 'git_pull', 'git_branch', 'git_worktree', 'forge_branch_cleanup', 'git_commit', 'git_push', 'git_post_merge_cleanup']) {
         expect(names).toContain(name);
       }
