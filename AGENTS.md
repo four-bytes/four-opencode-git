@@ -63,10 +63,12 @@ returns `No issue backend for <host>.` as a plain string.
 `git_post_merge_cleanup` — mutating, only with
 `--allow-write`. Rules: one line of output, refuse on a doubtful state (dirty tree, detached HEAD,
 diverged branch, current/default/checked-out branch), never `-D`/`--force` blindly (an unmerged
-branch goes only when the forge confirms a merged PR/MR with exactly its head; a rebase-merged
-branch whose head sha changed is deleted only when a same-repository merged PR/MR names the same
-source branch and the branch's changed files are content-identical to the default branch after a
-`git merge-base` check, otherwise it stays), new branches never
+branch goes only when the forge confirms a merged PR/MR with exactly its head; for `git_branch`
+deletion including `remote: true` and `git_post_merge_cleanup`, a rebase-merged branch whose head
+sha changed is also deleted when a same-repository merged PR/MR names the same source branch and
+its non-empty changed-file set is content-identical to the default branch after a `git merge-base`
+check, otherwise it stays; `forge_branch_cleanup` keeps exact head-SHA and ancestry-containment
+rules), new branches never
 track their start point. Network auth in `src/lib/git-auth.ts`: the inherited credential-helper chain is off, host-bound
 token via `GIT_ASKPASS` env (never argv/URL/config, redacted), `gh auth git-credential` for
 github.com, no redirects, 120 s kill. Remote branch API for all forges: `src/lib/forge-branches.ts`.

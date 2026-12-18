@@ -591,6 +591,8 @@ describe('GitLab rebase-merge cleanup fallback (#164)', () => {
     writeFileSync(join(r.work, 'same.txt'), 'same content\n');
     sh(r.work, 'add', 'same.txt');
     sh(r.work, 'commit', '-q', '-m', 'rebased on main');
+    sh(r.work, 'push', '-q', 'local', 'main');
+    sh(r.work, 'fetch', '-q', 'local');
     const mainTip = sh(r.work, 'rev-parse', 'main');
     expect(tip).not.toBe(mainTip);
     const calls = stubFetch((method, url) => {
@@ -604,7 +606,7 @@ describe('GitLab rebase-merge cleanup fallback (#164)', () => {
       }
       return undefined;
     });
-    expect(await gitBranchTool.execute({ action: 'delete', name: 'feat/rebase' }, ctx(r.work))).toBe(
+    expect(await gitBranchTool.execute({ action: 'delete', name: 'feat/rebase', remote_name: 'local' }, ctx(r.work))).toBe(
       '✓ deleted feat/rebase locally (merged as !31)'
     );
     expect(sh(r.work, 'branch', '--list', 'feat/rebase')).toBe('');
@@ -635,6 +637,8 @@ describe('GitLab rebase-merge cleanup fallback (#164)', () => {
     writeFileSync(join(r.work, 'n.txt'), 'n\n');
     sh(r.work, 'add', 'n.txt');
     sh(r.work, 'commit', '-q', '-m', 'same n on main');
+    sh(r.work, 'push', '-q', 'local', 'main');
+    sh(r.work, 'fetch', '-q', 'local');
     const calls = stubFetch((method, url) => {
       if (method === 'GET' && url === GL_API) return { json: { default_branch: 'main' } };
       if (method === 'GET' && url.startsWith(`${GL_API}/merge_requests?state=merged`)) {
@@ -649,7 +653,7 @@ describe('GitLab rebase-merge cleanup fallback (#164)', () => {
       return undefined;
     });
     const refused = async (name: string, tip: string) => {
-      expect(await gitBranchTool.execute({ action: 'delete', name }, ctx(r.work))).toBe(
+      expect(await gitBranchTool.execute({ action: 'delete', name, remote_name: 'local' }, ctx(r.work))).toBe(
         `✗ git_branch delete: ${name} is not merged and no merged PR/MR has its head ${tip.slice(0, 7)} — nothing deleted`
       );
       expect(sh(r.work, 'rev-parse', `refs/heads/${name}`)).toBe(tip);
@@ -765,6 +769,77 @@ describe('GitLab rebase-merge cleanup fallback (#164)', () => {
     );
     expect(sh(r.work, 'branch', '--list', 'feat/rebase')).toBe('');
     expect(calls.filter((c) => c.method === 'DELETE')).toHaveLength(0);
+  });
+
+  it('does not interpret a tracked path starting with ":" as a pathspec magic expression', async () => {
+    const r = repo('git@gitlab.example.test:grp/proj.git');
+    secrets(`GITLAB_HOST_T=${GL}\nGITLAB_TOKEN_T=gl-token\n`);
+    const magic = ':(top)evil.txt';
+    sh(r.work, 'switch', '-q', '-c', 'feat/magic', 'main');
+    writeFileSync(join(r.work, magic), 'branch version\n');
+    sh(r.work, '--literal-pathspecs', 'add', '--', magic);
+    sh(r.work, 'commit', '-q', '-m', 'branch magic path');
+    const tip = sh(r.work, 'rev-parse', 'feat/magic');
+    sh(r.work, 'switch', '-q', 'main');
+    writeFileSync(join(r.work, magic), 'main version\n');
+    sh(r.work, '--literal-pathspecs', 'add', '--', magic);
+    sh(r.work, 'commit', '-q', '-m', 'main magic path');
+    sh(r.work, 'push', '-q', 'local', 'main');
+    sh(r.work, 'fetch', '-q', 'local');
+    stubFetch((method, url) => {
+      if (method === 'GET' && url === GL_API) return { json: { default_branch: 'main' } };
+      if (method === 'GET' && url.startsWith(`${GL_API}/merge_requests?state=merged`)) {
+        return {
+          json: [
+            { iid: 35, state: 'merged', source_branch: 'feat/magic', sha: '5'.repeat(40), source_project_id: 7, target_project_id: 7 },
+          ],
+        };
+      }
+      return undefined;
+    });
+    expect(await gitBranchTool.execute({ action: 'delete', name: 'feat/magic', remote_name: 'local' }, ctx(r.work))).toBe(
+      `✗ git_branch delete: feat/magic is not merged and no merged PR/MR has its head ${tip.slice(0, 7)} — nothing deleted`
+    );
+    expect(sh(r.work, 'rev-parse', 'feat/magic')).toBe(tip);
+  });
+
+  it('prefers a Forgejo head label over the rewritten head.ref for the source-branch match', async () => {
+    const r = repo(`${FJ}/acme/widgets.git`);
+    secrets(`FORGEJO_HOST_T=${FJ}\nFORGEJO_TOKEN_T=fj-token\n`);
+    sh(r.work, 'switch', '-q', '-c', 'feat/rebase', 'main');
+    writeFileSync(join(r.work, 'same.txt'), 'same content\n');
+    sh(r.work, 'add', 'same.txt');
+    sh(r.work, 'commit', '-q', '-m', 'branch change');
+    const tip = sh(r.work, 'rev-parse', 'feat/rebase');
+    sh(r.work, 'switch', '-q', 'main');
+    writeFileSync(join(r.work, 'same.txt'), 'same content\n');
+    sh(r.work, 'add', 'same.txt');
+    sh(r.work, 'commit', '-q', '-m', 'rebased on main');
+    sh(r.work, 'push', '-q', 'local', 'main');
+    sh(r.work, 'fetch', '-q', 'local');
+    stubFetch((method, url) => {
+      if (method === 'GET' && url === FJ_API) return { json: { default_branch: 'main' } };
+      if (method === 'GET' && url.startsWith(`${FJ_API}/pulls?state=closed`)) {
+        return {
+          json: url.includes('page=1')
+            ? [
+                {
+                  number: 91,
+                  merged: true,
+                  head: { ref: 'refs/pull/91/head', label: 'feat/rebase', sha: '9'.repeat(40), repo: { full_name: 'acme/widgets' } },
+                  base: { repo: { full_name: 'acme/widgets' } },
+                },
+              ]
+            : [],
+        };
+      }
+      return undefined;
+    });
+    expect(await gitBranchTool.execute({ action: 'delete', name: 'feat/rebase', remote_name: 'local' }, ctx(r.work))).toBe(
+      '✓ deleted feat/rebase locally (merged as #91)'
+    );
+    expect(sh(r.work, 'rev-parse', tip)).toBe(tip);
+    expect(sh(r.work, 'branch', '--list', 'feat/rebase')).toBe('');
   });
 });
 

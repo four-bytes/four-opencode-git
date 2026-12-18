@@ -61,6 +61,13 @@ async function verifiedSourceFallback(
   if (candidates.length === 0) return null;
   const def = await api.defaultBranch();
   if (!def.ok) return null;
+  if (!(await refExists(cwd, tip))) {
+    const br = await fetchRemote(cwd, remote, branchName);
+    if (!br.ok) return null;
+    if (!(await refExists(cwd, tip))) return null;
+  }
+  const refreshed = await fetchRemote(cwd, remote, def.value);
+  if (!refreshed.ok) return null;
   const remoteRef = `refs/remotes/${remote}/${def.value}`;
   const localRef = `refs/heads/${def.value}`;
   const target = (await refExists(cwd, remoteRef))
@@ -69,7 +76,6 @@ async function verifiedSourceFallback(
       ? localRef
       : null;
   if (!target) return null;
-  if (!(await refExists(cwd, tip))) return null;
   const baseRes = await git(['merge-base', tip, target], cwd);
   if (!baseRes.ok) return null;
   const base = baseRes.stdout.trim();
@@ -78,7 +84,7 @@ async function verifiedSourceFallback(
   if (!filesRes.ok) return null;
   const files = filesRes.stdout.split('\0').filter((f) => f !== '');
   if (files.length === 0) return null;
-  const same = await git(['diff', '--quiet', tip, target, '--', ...files], cwd);
+  const same = await git(['--literal-pathspecs', 'diff', '--quiet', tip, target, '--', ...files], cwd);
   if (!same.ok) return null;
   return candidates[0]!.number;
 }

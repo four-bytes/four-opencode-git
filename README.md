@@ -115,8 +115,9 @@ and therefore runs on a dirty tree.
   `delete` (never the current, a checked-out or a default branch; `-d` only — a branch not merged
   by ancestry is deleted only when the forge reports a merged PR/MR with exactly its head, which
   covers squash merges, or for a rebase merge whose head sha changed when a same-repository merged
-  PR/MR names the same source branch and the branch's changed files are content-identical to the
-  default branch after a `git merge-base` check; otherwise it stays. `remote: true` also deletes
+  PR/MR names the same source branch and the branch's changed files are a non-empty set that is
+  content-identical to the default branch after a `git merge-base` check; otherwise it stays.
+  `remote: true` also deletes
   it on the forge when a merged PR/MR has its head, the verified source-branch/content fallback
   matches, or it is contained in the default branch after a fresh fetch of it; refuses a protected
   branch, the head of an open PR/MR, a branch missing from a truncated listing and a remote that is

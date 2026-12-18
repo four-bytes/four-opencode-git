@@ -199,7 +199,9 @@ function forgejoBranchApi(repo: string, cwd: string): Result<ForgeBranchApi> {
       for (const pr of list) {
         if (pr?.merged !== true) continue;
         if (!sameForgejoRepo(pr)) continue;
-        addHead(heads, pr?.head?.sha, pr?.number, pr?.head?.ref);
+        const sourceBranch =
+          typeof pr?.head?.label === 'string' && pr.head.label !== '' ? pr.head.label : pr?.head?.ref;
+        addHead(heads, pr?.head?.sha, pr?.number, sourceBranch);
       }
       return ok({ heads, truncated: list.length >= FORGEJO_PAGES * FORGEJO_PAGE_SIZE });
     },

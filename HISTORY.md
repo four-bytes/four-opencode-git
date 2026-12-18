@@ -2,7 +2,8 @@
 
 ## 0.24.1 — Cleanup keeps no local branch after a GitLab rebase-merge (#164)
 - `MergedHead` now carries the optional `sourceBranch` where each backend exposes
-  it (GitLab `mr.source_branch`, GitHub `headRefName`, Forgejo `head.ref`; fork
+  it (GitLab `mr.source_branch`, GitHub `headRefName`, Forgejo `head.label` with
+  `head.ref` fallback; fork
   filtering and exact head-sha matching are unchanged).
 - `git_branch delete` and `git_post_merge_cleanup` fall back when no merged PR/MR
   has exactly the branch tip: a same-repository merged PR/MR naming the same source
@@ -11,7 +12,9 @@
   else `refs/heads/<default>`), the branch's changed files are non-empty, and
   `git diff --quiet <tip> <target> -- <changed files>` exits 0. Any mismatch or git
   failure keeps the branch. `remote:true` applies the same verified fallback before
-  deleting on the forge and keeps the existing not-merged refusal otherwise.
+  deleting on the forge and keeps the existing not-merged refusal otherwise; the local
+  branch can already be deleted before a later remote verification or fetch refuses, so
+  a `remote:true` refusal can leave a partial deletion (remote branch kept).
 - Tests cover a fake GitLab rebase-merged MR with a changed head sha (local delete,
   remote delete, mismatch/empty/no-source-branch keeps) and a full
   `git_post_merge_cleanup` fast-forward-and-delete run.
