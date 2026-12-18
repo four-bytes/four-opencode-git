@@ -38,6 +38,30 @@ function repoWithOrigin(url: string): string {
   return dir;
 }
 
+function repoWithOriginAndWorktree(url: string): { main: string; worktree: string } {
+  const main = repoWithOrigin(url);
+  Bun.spawnSync(
+    [
+      'git',
+      '-c',
+      'user.name=Test',
+      '-c',
+      'user.email=test@example.com',
+      '-c',
+      'commit.gpgsign=false',
+      'commit',
+      '--allow-empty',
+      '-q',
+      '-m',
+      'init',
+    ],
+    { cwd: main }
+  );
+  const worktree = join(mkdtempSync(join(tmpdir(), 'gl-projtoken-wt-')), 'linked');
+  Bun.spawnSync(['git', 'worktree', 'add', '-q', worktree], { cwd: main });
+  return { main, worktree };
+}
+
 function writeTokenFile(
   repo: string,
   token: string,
@@ -253,6 +277,49 @@ describe('per-repo GitLab token file without a host entry (#145)', () => {
     ).toEqual({
       ok: true,
       config: { token: 'glpat-from-file', host: 'https://gitlab.scale.sc:8443/gitlab' },
+    });
+  });
+});
+
+describe('per-repo GitLab token file from a linked worktree (#157)', () => {
+  it('falls back to the main checkout token when the worktree has none', () => {
+    const xdg = secretsFile('GITLAB_HOST_SCALE=gitlab.scale.sc\n');
+    const { main, worktree } = repoWithOriginAndWorktree(REMOTE_B);
+    const token = 'glpat-main-worktree-secret';
+    writeTokenFile(main, token);
+
+    expect(getGitLabConfig(worktree, { XDG_CONFIG_HOME: xdg })).toEqual({
+      ok: true,
+      config: { token, host: HOST },
+    });
+    expect(listGitlabProjectTokenFiles(worktree)).toEqual(['gitlab-scale.token']);
+    expect(hasGitlabProjectTokenFile(worktree)).toBe(true);
+  });
+
+  it('refuses a mode-644 token in the main checkout and names that file', () => {
+    const xdg = secretsFile('GITLAB_HOST_SCALE=gitlab.scale.sc\n');
+    const { main, worktree } = repoWithOriginAndWorktree(REMOTE_A);
+    const secret = 'glpat-main-worktree-mode-644';
+    const file = writeTokenFile(main, secret, 0o644);
+
+    const result = getGitLabConfig(worktree, { XDG_CONFIG_HOME: xdg });
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.message).toContain(file);
+      expect(result.message).toContain('chmod 600');
+      expect(result.message).not.toContain(secret);
+    }
+  });
+
+  it('prefers a worktree-local token over the main checkout token', () => {
+    const xdg = secretsFile('GITLAB_HOST_SCALE=gitlab.scale.sc\n');
+    const { main, worktree } = repoWithOriginAndWorktree(REMOTE_B);
+    writeTokenFile(main, 'glpat-main-loses');
+    writeTokenFile(worktree, 'glpat-worktree-wins');
+
+    expect(getGitLabConfig(worktree, { XDG_CONFIG_HOME: xdg })).toEqual({
+      ok: true,
+      config: { token: 'glpat-worktree-wins', host: HOST },
     });
   });
 });
