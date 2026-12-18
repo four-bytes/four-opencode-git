@@ -601,6 +601,125 @@ describe('forge_pr_merge on GitLab', () => {
     expect(calls.some((c) => c.method === 'PUT' && c.url === `${MR_URL}/merge`)).toBe(false);
   });
 
+  it('treats a non-object rebase poll response as a transient failure and merges once valid', async () => {
+    const { ctx } = setup();
+    const needRebase = {
+      ...OPEN_MR,
+      merge_status: 'cannot_be_merged',
+      detailed_merge_status: 'need_rebase',
+    };
+    const updated = { ...OPEN_MR, detailed_merge_status: 'mergeable', sha: 'fedcba0987654321' };
+    const calls = stubFetch(
+      routes({
+        mr: [needRebase, updated],
+        project: { ...PROJECT, merge_method: 'ff' },
+        polls: [[], { ...updated, rebase_in_progress: false }],
+      })
+    );
+
+    const out = await mergeGitlabMr(
+      'grp/proj',
+      5,
+      'fast-forward-only',
+      undefined,
+      undefined,
+      true,
+      ctx.directory,
+      true,
+      { rebasePollMs: 1, rebaseTimeoutMs: 1000 }
+    );
+
+    expect(out).toContain('merged via fast-forward-only');
+    expect(calls.filter((c) => c.method === 'GET' && c.url === POLL_URL)).toHaveLength(2);
+    expect(calls.some((c) => c.method === 'PUT' && c.url === `${MR_URL}/merge`)).toBe(true);
+  });
+
+  it('refuses after three consecutive non-object rebase poll responses and never merges', async () => {
+    const { ctx } = setup();
+    const needRebase = {
+      ...OPEN_MR,
+      merge_status: 'cannot_be_merged',
+      detailed_merge_status: 'need_rebase',
+    };
+    const calls = stubFetch(
+      routes({
+        mr: needRebase,
+        project: { ...PROJECT, merge_method: 'ff' },
+        polls: [[]],
+      })
+    );
+
+    const out = await mergeGitlabMr(
+      'grp/proj',
+      5,
+      'fast-forward-only',
+      undefined,
+      undefined,
+      true,
+      ctx.directory,
+      true,
+      { rebasePollMs: 1, rebaseTimeoutMs: 1000 }
+    );
+
+    expect(calls.filter((c) => c.method === 'GET' && c.url === POLL_URL)).toHaveLength(3);
+    expect(out).toContain('Could not check rebase progress of MR !5');
+    expect(out).toContain('GitLab returned no merge request object');
+    expect(calls.some((c) => c.method === 'PUT' && c.url === `${MR_URL}/merge`)).toBe(false);
+  });
+
+  it('bounds the post-rebase discussions read and does not merge when it stalls', async () => {
+    const { ctx } = setup();
+    const needRebase = {
+      ...OPEN_MR,
+      merge_status: 'cannot_be_merged',
+      detailed_merge_status: 'need_rebase',
+    };
+    const updated = { ...OPEN_MR, detailed_merge_status: 'mergeable', sha: 'fedcba0987654321' };
+    const base = routes({
+      mr: [needRebase, updated],
+      project: { ...PROJECT, merge_method: 'ff' },
+      polls: [{ ...updated, rebase_in_progress: false }],
+    });
+    let discussionGets = 0;
+    let mergeCalls = 0;
+    globalThis.fetch = (async (url: string, init?: RequestInit) => {
+      const method = init?.method ?? 'GET';
+      const u = String(url);
+      if (method === 'GET' && u.startsWith(`${MR_URL}/discussions?`)) {
+        discussionGets++;
+        if (discussionGets === 2) {
+          return await new Promise<Response>((_resolve, reject) => {
+            const onAbort = () => reject(new DOMException('The operation was aborted.', 'AbortError'));
+            if (init?.signal?.aborted) {
+              onAbort();
+              return;
+            }
+            init?.signal?.addEventListener('abort', onAbort, { once: true });
+          });
+        }
+      }
+      if (method === 'PUT' && u === `${MR_URL}/merge`) mergeCalls++;
+      const answer = base(u, method) ?? { status: 404, json: { message: 'not found' } };
+      return Response.json(answer.json ?? null, { status: answer.status ?? 200 });
+    }) as unknown as typeof fetch;
+
+    const out = await mergeGitlabMr(
+      'grp/proj',
+      5,
+      'fast-forward-only',
+      undefined,
+      undefined,
+      true,
+      ctx.directory,
+      true,
+      { rebasePollMs: 1, rebaseTimeoutMs: 40 }
+    );
+
+    expect(discussionGets).toBe(2);
+    expect(out).toContain('not merged');
+    expect(mergeCalls).toBe(0);
+  });
+
   it('reports merge_error from the poll and does not merge', async () => {
     const { ctx } = setup();
     const needRebase = {

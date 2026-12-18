@@ -213,10 +213,20 @@ async function waitForGitlabRebase(
     });
     if (opts.signal?.aborted) return mergeAbortedMessage(iid);
     if (Date.now() - start >= opts.timeoutMs) return timeoutMessage();
+    let failure: string | null = null;
     if (!result.ok) {
+      failure = result.error ?? `HTTP ${result.status}`;
+    } else if (
+      typeof result.data !== 'object' ||
+      result.data === null ||
+      Array.isArray(result.data)
+    ) {
+      failure = 'GitLab returned no merge request object';
+    }
+    if (failure) {
       failures++;
       if (failures >= MAX_REBASE_POLL_FAILURES) {
-        return `✗ Could not check rebase progress of MR !${iid}: ${result.error}`;
+        return `✗ Could not check rebase progress of MR !${iid}: ${failure}`;
       }
       const slept = await sleepAbortable(
         Math.min(opts.pollMs, Math.max(1, opts.timeoutMs - (Date.now() - start))),
@@ -226,7 +236,7 @@ async function waitForGitlabRebase(
       continue;
     }
     failures = 0;
-    const mr = result.data ?? {};
+    const mr = result.data;
     const mergeError = typeof mr.merge_error === 'string' ? mr.merge_error.trim() : '';
     if (mergeError) {
       return `✗ MR !${iid} rebase failed: ${mergeError} — fix and retry.`;
@@ -285,7 +295,7 @@ export async function mergeGitlabMr(
 
   // An open human thread blocks the merge regardless of project settings. If the
   // discussions cannot be read, refuse rather than merge blind.
-  const discussions = await fetchGitlabDiscussions(projectId, iid, config);
+  const discussions = await fetchGitlabDiscussions(projectId, iid, config, { signal, timeoutMs });
   if (!discussions.ok) return `✗ Could not read discussions of MR !${iid} — not merged.`;
   const threads = mapGitlabThreads(discussions.discussions);
   if (openHumanThreads(threads).length > 0) {
@@ -323,7 +333,7 @@ export async function mergeGitlabMr(
       return `✗ MR !${iid} still needs a rebase after the rebase request — check forge_pr_status and try again.`;
     }
 
-    const afterDiscussions = await fetchGitlabDiscussions(projectId, iid, config);
+    const afterDiscussions = await fetchGitlabDiscussions(projectId, iid, config, { signal, timeoutMs });
     if (!afterDiscussions.ok) {
       return `✗ Could not read discussions of MR !${iid} — not merged.`;
     }
