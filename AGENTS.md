@@ -40,8 +40,8 @@ GitHub Actions (`gh api …/actions/runs`), Forgejo Actions (`/actions/runs`, fa
 `/actions/tasks`) and GitLab pipelines (`/projects/<enc>/pipelines` or an MR's
 `merge_requests/<pr>/pipelines`, `ref` filter), normalized helpers in `src/lib/forge-ci.ts`
 and `src/lib/gitlab-ci.ts`. `forge_ci_log` tails job logs (capped); GitLab reads pipeline
-detail, jobs and `jobs/<id>/trace` (404 = running job has no log yet). `forge_ci_retry`
-(GitLab only, mutating/`--allow-write`) POSTs `jobs/<id>/retry`. Forgejo 17+ uses
+detail, jobs and `jobs/<id>/trace` (404 = no trace available or job not found). `forge_ci_retry`
+(GitLab only, mutating/`--allow-write`) POSTs `projects/<enc>/jobs/<id>/retry`. Forgejo 17+ uses
 `actions/runs/{id}/jobs` + `actions/jobs/{id}/logs`; 15.x (404) shows job states + run link.
 runs/log are read-only.
 

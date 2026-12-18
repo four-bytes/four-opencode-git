@@ -177,9 +177,14 @@ async function gitlabLog(projectId: string, run: number, jobId: number | undefin
 
   const jobsRes = await fetchGitlabJobs(projectId, run, cfg.config);
   if (!jobsRes.ok) return jobsRes.error;
-  const jobs = jobsRes.jobs;
+  // GitLab lists jobs newest first; pickJobs expects the last element to be the newest.
+  const jobs = [...jobsRes.jobs].sort((a, b) => Number(a.id) - Number(b.id));
   const picked = pickJobs(jobs, jobId);
-  if (jobId !== undefined && picked.length === 0) return `Error: job ${jobId} is not part of run ${run}.`;
+  if (jobId !== undefined && picked.length === 0) {
+    return jobsRes.capped
+      ? `Error: job ${jobId} membership in run ${run} is unknown — the job list is capped at the newest ${CI_JOB_PAGES * 100} jobs.`
+      : `Error: job ${jobId} is not part of run ${run}.`;
+  }
 
   const out = [`[gitlab] CI LOG — ${decodeGitlabProjectPath(projectId)}`, `  ${formatRun(ciRun)}`, ...jobs.map(jobLine)];
   if (jobsRes.capped) out.push(`  (job list capped at the newest ${CI_JOB_PAGES * 100} jobs)`);
@@ -188,7 +193,7 @@ async function gitlabLog(projectId: string, run: number, jobId: number | undefin
     out.push('', `── job ${j.id} ${j.name}`);
     const log = await gitlabApiText(`projects/${projectId}/jobs/${j.id}/trace`, cfg.config);
     if (log.ok) out.push(tailLog(log.text, tail));
-    else if (log.status === 404) out.push('  log not available (HTTP 404) — a running job has no log yet.');
+    else if (log.status === 404) out.push('  log not available (HTTP 404) — no trace is available or the job was not found.');
     else out.push(`  log not available (${log.error})`);
   }
   return out.join('\n');
@@ -200,7 +205,7 @@ async function gitlabLog(projectId: string, run: number, jobId: number | undefin
 
 export const forgeCiLogTool = tool({
   description:
-    `Read one CI run (GitHub Actions / Forgejo Actions / GitLab pipelines) of the current repo regardless of forge: the run line, its jobs with state (GitHub: also the failed steps), then the log tail of the failed jobs (or of \`job\`, or of the last job; Forgejo 17+ also names failed steps) — error lines first, then the last \`tail\` lines (default 80, max ${MAX_TAIL}), timestamps and colour codes stripped. \`run\` is the run id from forge_ci_runs (GitLab: the pipeline id). Forgejo before 17 has no job-log API: job states and the run link only. GitLab reads the pipeline jobs and each job trace; a 404 trace means a running job has no log yet.`,
+    `Read one CI run (GitHub Actions / Forgejo Actions / GitLab pipelines) of the current repo regardless of forge: the run line, its jobs with state (GitHub: also the failed steps), then the log tail of the failed jobs (or of \`job\`, or of the last job; Forgejo 17+ also names failed steps) — error lines first, then the last \`tail\` lines (default 80, max ${MAX_TAIL}), timestamps and colour codes stripped. \`run\` is the run id from forge_ci_runs (GitLab: the pipeline id). Forgejo before 17 has no job-log API: job states and the run link only. GitLab reads the pipeline jobs and each job trace; a 404 trace means no trace is available or the job was not found.`,
   args: {
     run: tool.schema.number().describe('Run id (the "id" column of forge_ci_runs; GitLab: pipeline id)'),
     job: tool.schema.number().optional().describe('Job id to print (default: failed jobs, else the last job)'),

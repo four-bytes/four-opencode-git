@@ -54,6 +54,36 @@ describe('forge_ci_runs / forge_ci_log — GitLab', () => {
     expect(failed).toContain('(1)');
     expect(failed).toContain('#12 id 102');
     expect(failed).not.toContain('#13');
+    const refCalls = stubFetch(() => [pipeline(102, 12, 'success')]);
+    await run(ctx, { ref: 'refs/heads/main' });
+    expect(refCalls[0]!.url).toBe(`${API}/pipelines?per_page=100&ref=main&page=1`);
+  });
+
+  it('maps GitLab active states to queued/in_progress/waiting and filters them', async () => {
+    const calls = stubFetch(() => [
+      pipeline(104, 14, 'pending'), pipeline(103, 13, 'manual'),
+      pipeline(102, 12, 'preparing'), pipeline(101, 11, 'running'),
+    ]);
+    const ctx = newCtx();
+    const all = String(await run(ctx, {}));
+    expect(all).toContain('#14 id 104  review  merge_request_event  feat/x  aaaaaaa  queued');
+    expect(all).toContain('#13 id 103  review  merge_request_event  feat/x  aaaaaaa  waiting');
+    expect(all).toContain('#12 id 102  review  merge_request_event  feat/x  aaaaaaa  in_progress');
+    expect(all).toContain('#11 id 101  review  merge_request_event  feat/x  aaaaaaa  in_progress');
+    const queued = String(await run(ctx, { status: 'queued' }));
+    expect(queued).toContain('(1)');
+    expect(queued).toContain('#14 id 104');
+    expect(queued).not.toContain('#13 id 103');
+    expect(calls.length).toBe(2);
+  });
+
+  it('rejects a non-positive or non-integer pr before resolving or fetching', async () => {
+    const calls = stubFetch(() => []);
+    const ctx = newCtx();
+    for (const bad of [0, -1, 1.5]) {
+      expect(String(await run(ctx, { pr: bad }))).toBe('Error: pr must be a positive merge request iid.');
+    }
+    expect(calls).toHaveLength(0);
   });
 
   it('lists MR pipelines via merge_requests and caps pipeline pagination', async () => {
@@ -110,12 +140,42 @@ describe('forge_ci_runs / forge_ci_log — GitLab', () => {
     expect(String(await log(ctx, { run: 999 }))).toContain('Failed to read CI pipeline 999');
   });
 
-  it('shows the HTTP 404 no-log line for a running job trace', async () => {
+  it('shows the HTTP 404 no-log line for a missing trace', async () => {
     stubFetch((url) => url === `${API}/pipelines/102` ? pipeline(102, 12, 'running')
       : url === `${API}/pipelines/102/jobs?per_page=100&page=1` ? [{ id: 501, name: 'build', stage: 'test', status: 'running' }]
         : url === `${API}/jobs/501/trace` ? new Response('', { status: 404 }) : {});
     const out = String(await log(newCtx(), { run: 102 }));
-    expect(out).toContain('log not available (HTTP 404) — a running job has no log yet.');
+    expect(out).toContain('log not available (HTTP 404) — no trace is available or the job was not found.');
+  });
+
+  it('orders GitLab jobs oldest-first and picks the newest when none failed', async () => {
+    const newestFirst = [
+      { id: 503, name: 'newest', stage: 'test', status: 'success' },
+      { id: 501, name: 'oldest', stage: 'test', status: 'success' },
+    ];
+    const calls = stubFetch((url) => url === `${API}/pipelines/102` ? pipeline(102, 12, 'success')
+      : url === `${API}/pipelines/102/jobs?per_page=100&page=1` ? newestFirst
+        : url === `${API}/jobs/503/trace` ? new Response('newest trace\n', { status: 200 })
+          : { message: 'unexpected request' });
+    const out = String(await log(newCtx(), { run: 102 }));
+    expect(out).toContain('── job 503 test: newest');
+    expect(out).not.toContain('── job 501');
+    expect(out.indexOf('job 501')).toBeLessThan(out.indexOf('job 503'));
+    expect(calls.map((c) => c.url)).toContain(`${API}/jobs/503/trace`);
+    expect(calls.map((c) => c.url)).not.toContain(`${API}/jobs/501/trace`);
+  });
+
+  it('says job membership is unknown when the GitLab job list is capped', async () => {
+    const page = Array.from({ length: 100 }, (_, i) => ({
+      id: i + 1, name: `j${i + 1}`, stage: 'test', status: 'success',
+    }));
+    stubFetch((url) => url === `${API}/pipelines/102` ? pipeline(102, 12, 'success')
+      : url.startsWith(`${API}/pipelines/102/jobs?per_page=100&page=`) ? page
+        : { message: 'unexpected request' });
+    const out = String(await log(newCtx(), { run: 102, job: 999 }));
+    expect(out).toBe(
+      'Error: job 999 membership in run 102 is unknown — the job list is capped at the newest 1000 jobs.'
+    );
   });
 });
 
@@ -172,5 +232,33 @@ describe('gitlabApiText', () => {
     expect(timed.ok).toBe(false);
     expect(timed.status).toBe(0);
     expect(timed.error).toBeDefined();
+  });
+
+  it('streams a large trace into a bounded tail keeping the end and a marker', async () => {
+    const body = `EARLY-MARKER\n${'x'.repeat(200_000)}\nEND-MARKER\n`;
+    globalThis.fetch = (async () => new Response(body, { status: 200 })) as unknown as typeof fetch;
+    const res = await gitlabApiText('projects/x/jobs/1/trace', config);
+    expect(res.ok).toBe(true);
+    expect(res.text.length).toBeLessThan(70_000);
+    expect(res.text).toContain('trace truncated to the last 64000 characters');
+    expect(res.text.endsWith('END-MARKER\n')).toBe(true);
+    expect(res.text).not.toContain('EARLY-MARKER');
+  });
+
+  it('propagates a body-read failure instead of returning empty success', async () => {
+    globalThis.fetch = (async () => new Response(new ReadableStream({
+      pull(controller) { controller.error(new Error('stream aborted')); },
+    }), { status: 200 })) as unknown as typeof fetch;
+    const res = await gitlabApiText('projects/x/jobs/1/trace', config);
+    expect(res).toEqual({ ok: false, status: 0, text: '', error: 'stream aborted' });
+  });
+
+  it('does not read an error response body', async () => {
+    globalThis.fetch = (async () => new Response(new ReadableStream({
+      pull(controller) { controller.error(new Error('should not be read')); },
+    }), { status: 500 })) as unknown as typeof fetch;
+    expect(await gitlabApiText('projects/x/jobs/1/trace', config)).toEqual({
+      ok: false, status: 500, text: '', error: 'HTTP 500',
+    });
   });
 });

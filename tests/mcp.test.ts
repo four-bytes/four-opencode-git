@@ -129,6 +129,7 @@ describe('mcp server over an in-memory transport', () => {
       expect(names).toContain('git_status');
       expect(names).toContain('git_diff');
       expect(names).toContain('forge_pr_threads');
+      expect(names).not.toContain('forge_ci_retry');
       expect(names.length).toBe(19);
       expect(conn.built.skipped.length).toBe(29);
 
@@ -238,6 +239,7 @@ describe('mcp server over an in-memory transport', () => {
       expect(names).toContain('gh_pr_comment');
       expect(names).toContain('forge_pr_resolve_thread');
       expect(names).toContain('forge_pr_reply_thread');
+      expect(names).toContain('forge_ci_retry');
       expect(conn.built.skipped).toEqual([]);
     } finally {
       await conn.close();

@@ -76,8 +76,21 @@ describe('forge_issue_close — GitLab', () => {
     const out = await forgeIssueCloseTool.execute(
       { issue: 1, reopen: true, backend: 'github', repo: 'a/b' }, newCtx()
     );
+    expect(String(out).startsWith('Error: ')).toBe(true);
     expect(out).toContain('not supported on github');
     expect(out).toContain('GitLab only');
     expect(calls).toHaveLength(0);
+  });
+
+  it('reports that the comment was posted when the state PUT fails', async () => {
+    stubFetch((url, method) =>
+      method === 'POST' && url === `${API}/issues/10/notes`
+        ? new Response('{"id":3}', { status: 201 })
+        : method === 'PUT' && url === `${API}/issues/10`
+          ? Response.json({ message: '500 Internal Server Error' }, { status: 500 })
+          : { message: 'unexpected request' });
+    const out = await run(newCtx(), { issue: 10, comment: 'fix this' });
+    expect(out).toContain('Error closing issue #10: 500 Internal Server Error');
+    expect(out).toContain('comment was posted; state update not confirmed');
   });
 });

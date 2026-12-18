@@ -583,10 +583,14 @@ export interface GitLabApiTextResult {
   error?: string;
 }
 
+/** Bounded rolling tail kept in memory for a job trace (tailLog outputs at most 16k chars). */
+export const GITLAB_TRACE_MAX_CHARS = 64_000;
+
 /**
  * GET a GitLab endpoint that answers plain text (a job trace). Same host-bound
  * token, `redirect: 'manual'` and signal handling as {@link gitlabApi}; the
- * token is never included in an error message.
+ * token is never included in an error message. The body is streamed and only a
+ * bounded tail is kept; an error response body is not read at all.
  */
 export async function gitlabApiText(
   path: string,
@@ -615,13 +619,37 @@ export async function gitlabApiText(
         error: `HTTP ${response.status} redirect to ${response.headers.get('location') ?? '?'} not followed — fix GITLAB_HOST`,
       };
     }
-    const text = await response.text().catch(() => '');
-    return {
-      ok: response.ok,
-      status: response.status,
-      text: response.ok ? text : '',
-      error: response.ok ? undefined : `HTTP ${response.status}`,
-    };
+    if (!response.ok) {
+      return { ok: false, status: response.status, text: '', error: `HTTP ${response.status}` };
+    }
+
+    let text: string;
+    if (response.body) {
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let tail = '';
+      let truncated = false;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        tail += decoder.decode(value, { stream: true });
+        if (tail.length > GITLAB_TRACE_MAX_CHARS) {
+          tail = tail.slice(-GITLAB_TRACE_MAX_CHARS);
+          truncated = true;
+        }
+      }
+      tail += decoder.decode();
+      if (tail.length > GITLAB_TRACE_MAX_CHARS) {
+        tail = tail.slice(-GITLAB_TRACE_MAX_CHARS);
+        truncated = true;
+      }
+      text = truncated
+        ? `… (trace truncated to the last ${GITLAB_TRACE_MAX_CHARS} characters)\n${tail}`
+        : tail;
+    } else {
+      text = await response.text();
+    }
+    return { ok: true, status: response.status, text, error: undefined };
   } catch (err) {
     return { ok: false, status: 0, text: '', error: err instanceof Error ? err.message : String(err) };
   }

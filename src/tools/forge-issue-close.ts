@@ -46,7 +46,7 @@ export const forgeIssueCloseTool = tool({
         const output = await changeGitlabIssueState(target!, issue, reopen ? 'reopen' : 'close', comment, cwd);
         return `[${backend}] ${output}`;
       }
-      if (reopen) return `Reopening an issue is not supported on ${backend} yet (GitLab only).`;
+      if (reopen) return `Error: Reopening an issue is not supported on ${backend} yet (GitLab only).`;
 
       if (backend === 'forgejo') {
         const output = await closeForgejoIssue(target!, issue, cwd);

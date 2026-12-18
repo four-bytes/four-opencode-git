@@ -108,6 +108,9 @@ export const forgeCiRunsTool = tool({
     logDebugEvent('forge_ci_runs.start', { ...filter, limit });
 
     try {
+      if (pr !== undefined && (!Number.isInteger(pr) || pr <= 0)) {
+        return 'Error: pr must be a positive merge request iid.';
+      }
       const resolved = await resolveForgeContext(cwd, { backend: backendOverride, repo: repoArg });
       if (!resolved.ok) return resolved.message;
       const { backend, repo } = resolved.ctx;
@@ -119,7 +122,11 @@ export const forgeCiRunsTool = tool({
       if (backend === 'gitlab') {
         const cfg = getGitLabConfig(cwd);
         if (!cfg.ok) return cfg.message;
-        const res = await fetchGitlabPipelines(repo!, { ref: filter.ref, pr }, cfg.config);
+        const res = await fetchGitlabPipelines(
+          repo!,
+          { ref: filter.ref ? shortRef(filter.ref) : undefined, pr },
+          cfg.config
+        );
         if (!res.ok) return res.error;
         runs = res.runs;
         if (res.capped) note = `\n  (pipeline list capped at the newest ${CI_PIPELINE_PAGES * 100} pipelines)`;

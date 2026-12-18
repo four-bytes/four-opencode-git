@@ -10,6 +10,17 @@ export const CI_PIPELINE_PAGES = 5;
 export const CI_JOB_PAGES = 10;
 const PAGE_SIZE = 100;
 const GITLAB_FINAL: Record<string, string> = { success: 'success', failed: 'failure', canceled: 'cancelled', skipped: 'skipped' };
+const GITLAB_ACTIVE: Record<string, string> = {
+  created: 'queued',
+  pending: 'queued',
+  preparing: 'in_progress',
+  running: 'in_progress',
+  canceling: 'in_progress',
+  waiting_for_resource: 'waiting',
+  waiting_for_callback: 'waiting',
+  manual: 'waiting',
+  scheduled: 'waiting',
+};
 const str = (v: unknown): string => (v === undefined || v === null ? '' : String(v));
 export interface GitlabJob { id: number | string; name: string; status: string; conclusion: string; failedSteps: string[] }
 
@@ -17,7 +28,7 @@ function mapGitlabStatus(raw: unknown): { status: string; conclusion: string } {
   const value = str(raw).toLowerCase();
   const conclusion = GITLAB_FINAL[value];
   if (conclusion) return { status: 'completed', conclusion };
-  return { status: value === 'running' ? 'in_progress' : value, conclusion: '' };
+  return { status: GITLAB_ACTIVE[value] ?? value, conclusion: '' };
 }
 function seconds(from: unknown, to: unknown): number | undefined {
   const a = Date.parse(str(from));

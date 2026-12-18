@@ -9,7 +9,7 @@
   jobs (`stage: name`, 10 pages of 100) and traces via `gitlabApiText` (404 prints the no-log line).
 - New `forge_ci_retry` (GitLab only, mutating/`--allow-write`) POSTs `projects/<enc>/jobs/<job>/retry`
   and prints the new job id/name/status/url.
-- Counts: 48 default (19 read-only), 74 legacy (31 read-only); MCP read-only withholds 29.
+- Counts: 48 default (19 read-only, 29 withheld), 74 legacy (31 read-only, 43 withheld).
 
 ## 0.24.0 — GitLab merge permission on protected branches (#154)
 - `forge_pr_merge` on GitLab now reads the target branch protection

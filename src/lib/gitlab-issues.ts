@@ -290,7 +290,10 @@ export async function changeGitlabIssueState(
     method: 'PUT',
     body: { state_event: action },
   });
-  if (!result.ok) return `Error ${action === 'reopen' ? 'reopening' : 'closing'} issue #${issueNum}: ${result.error}`;
+  if (!result.ok) {
+    const suffix = comment ? ' — comment was posted; state update not confirmed' : '';
+    return `Error ${action === 'reopen' ? 'reopening' : 'closing'} issue #${issueNum}: ${result.error}${suffix}`;
+  }
 
   return `✓ ${verb} issue #${issueNum}${comment ? ' with comment' : ''}`;
 }
